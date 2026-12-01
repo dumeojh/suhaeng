@@ -261,7 +261,7 @@
         <span>시험 시작하기 (카운트다운 시작)</span>
       </button>
       <a href="../" class="block text-xs text-slate-400 hover:text-indigo-600 hover:underline">← 회차 선택 화면으로</a>
-      <p class="text-[10px] text-slate-300">버전 2026-12-01j · <span class="exam-label"></span></p>
+      <p class="text-[10px] text-slate-300">버전 2026-12-01k · <span class="exam-label"></span></p>
     </div>
 
     <!-- ================= 시험 종료 화면 (문항은 보이지 않음) ================= -->
@@ -3725,7 +3725,41 @@
     }
 
     // 반별 채점 일람표 (반마다 A4 1쪽, 학생 확인 서명란 포함). 미접속 학생도 빈칸으로 넣음
+    // 채점 일람표에 부정행위 횟수 칸을 넣을지 고르는 창 (마지막 선택을 기억)
+    const SHEET_CHEAT_KEY = 'calc_sheet_cheat';
+    function askSheetOptions() {
+      return new Promise(resolve => {
+        let last = true;
+        try { last = localStorage.getItem(SHEET_CHEAT_KEY) !== '0'; } catch (e) { }
+        const wrap = document.createElement('div');
+        wrap.className = 'fixed inset-0 bg-black/50 flex items-center justify-center p-4';
+        wrap.style.zIndex = '80';
+        wrap.innerHTML = `<div class="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
+            <p class="text-base font-bold text-slate-900"><i class="fa-solid fa-print text-emerald-600 mr-1"></i>채점 일람표 출력</p>
+            <label class="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+              <input type="checkbox" data-o="cheat" class="w-5 h-5" ${last ? 'checked' : ''}>
+              <span><b>부정행위 횟수</b> 칸 표시</span></label>
+            <p class="text-xs text-slate-500">학생에게 확인 서명을 받는 용도라면 빼고 출력할 수 있습니다.</p>
+            <div class="flex justify-end gap-2">
+              <button type="button" data-a="no" class="px-4 py-2 rounded-lg border bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold">취소</button>
+              <button type="button" data-a="ok" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold">출력</button>
+            </div></div>`;
+        const done = v => { wrap.remove(); resolve(v); };
+        wrap.querySelector('[data-a="no"]').onclick = () => done(null);
+        wrap.querySelector('[data-a="ok"]').onclick = () => {
+          const cheat = wrap.querySelector('[data-o="cheat"]').checked;
+          try { localStorage.setItem(SHEET_CHEAT_KEY, cheat ? '1' : '0'); } catch (e) { }
+          done({ cheat });
+        };
+        wrap.addEventListener('keydown', e => { if (e.key === 'Escape') done(null); });
+        document.body.appendChild(wrap);
+        wrap.querySelector('[data-a="ok"]').focus();
+      });
+    }
+
     async function printGradeSheet() {
+      const opt = await askSheetOptions();
+      if (!opt) return;
       await loadGrades();   // 출력 직전 최신 점수
       const cls = filterClasses();
       // 검색어와 관계없이 반 전체를 출력 (전출·자퇴 학생 제외)
@@ -3751,13 +3785,13 @@
           <table style="width:100%;border-collapse:collapse;text-align:center;font-size:8.8pt;">
             <tr style="background:#f1f5f9;"><th style="${c}">번호</th><th style="${c}">이름</th><th style="${c}">상태</th><th style="${c}">자동<br>채점</th>
               ${GRADE_AREAS.map(a => `<th style="${c}">${esc(a.label)}<br><span style="font-weight:normal">(${a.max})</span></th>`).join('')}
-              <th style="${c}">합계<br><span style="font-weight:normal">(${GRADE_TOTAL})</span></th><th style="${c}">부정<br>행위</th><th style="${c}width:24mm;">학생 확인<br>(서명)</th></tr>
+              <th style="${c}">합계<br><span style="font-weight:normal">(${GRADE_TOTAL})</span></th>${opt.cheat ? `<th style="${c}">부정<br>행위</th>` : ''}<th style="${c}width:24mm;">학생 확인<br>(서명)</th></tr>
             ${list.map(r => {
           const t = r.key ? totalOf(r.key) : { done: 0, sum: 0 };
           return `<tr><td style="${c}">${r.num}</td><td style="${c}">${esc(r.name)}</td><td style="${c}font-size:7.5pt">${esc(r.state)}</td>
                 <td style="${c}">${r.key ? autoCount(r.it) + '/' + AUTO_ITEMS : ''}</td>
                 ${GRADE_AREAS.map(a => { const v = r.key ? scoreOf(r.key, a.id) : null; return `<td style="${c}">${v === null ? '' : v}</td>`; }).join('')}
-                <td style="${c}font-weight:bold">${t.done ? t.sum : ''}</td><td style="${c}">${r.key ? (r.it.pauseCount || 0) : ''}</td><td style="${c}height:7mm"></td></tr>`;
+                <td style="${c}font-weight:bold">${t.done ? t.sum : ''}</td>${opt.cheat ? `<td style="${c}">${r.key ? (r.it.pauseCount || 0) : ''}</td>` : ''}<td style="${c}height:7mm"></td></tr>`;
         }).join('')}
           </table>
           <p style="font-size:8pt;color:#475569;margin:6px 0 0 0;">${STAGE2_RULE}</p>
