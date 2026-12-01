@@ -254,7 +254,7 @@
         <span>시험 시작하기 (카운트다운 시작)</span>
       </button>
       <a href="../" class="block text-xs text-slate-400 hover:text-indigo-600 hover:underline">← 회차 선택 화면으로</a>
-      <p class="text-[10px] text-slate-300">버전 2026-11-04c · <span class="exam-label"></span></p>
+      <p class="text-[10px] text-slate-300">버전 2026-12-01a ·<span class="exam-label"></span></p>
     </div>
 
     <!-- ================= 시험 종료 화면 (문항은 보이지 않음) ================= -->
@@ -727,6 +727,8 @@
       <!-- 명렬표에 있지만 이 회차에 아직 접속하지 않은 학생 -->
       <div id="absent-panel" class="hidden"></div>
       <div id="leave-panel" class="hidden"></div>
+      <!-- 채점 (2단계 자동 채점·점수 확정·채점 일람표 출력) -->
+      <div id="grade-bar" class="hidden"></div>
 
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="p-4 border-b bg-slate-50 flex justify-between items-center">
@@ -758,6 +760,7 @@
                 <th class="p-3">탐구 주제</th>
                 <th class="p-3">추세선</th>
                 <th class="p-3">자동채점</th>
+                <th class="p-3">채점 점수</th>
                 <th class="p-3">진행률</th>
                 <th class="p-3">제출 상태</th>
                 <th class="p-3 text-center">산출물 검토</th>
@@ -1181,7 +1184,7 @@
       const key = item.answerKey;
       if (!key) return null;
       const a = item.answers || {};
-      return {
+      const r = {
         inc: gradeIntervals(completeIntervals('inc', a['s2-inc-list'] || []), key.inc),
         dec: gradeIntervals(completeIntervals('dec', a['s2-dec-list'] || []), key.dec),
         sign: gradeSigns(a['s2-sign'], key.signTable),
@@ -1190,7 +1193,13 @@
         max: gradeValue(a['s2-max-val'], extAtX(item).max),
         min: gradeValue(a['s2-min-val'], extAtX(item).min)
       };
+      // 2-2: '존재한다'를 고르고, 적은 극대·극소 x 중 정답이 1개 이상이면 정답
+      r.ext = { ok: a['s2-ext-exist'] === 'yes' && (r.maxX.matched + r.minX.matched) >= 1 };
+      return r;
     }
+    // 2단계 자동채점 4문항: 2-1 부호(모든 칸) · 2-2 극대·극소 · 2-3 최댓값의 x · 2-3 최솟값의 x
+    const AUTO_ITEMS = 4;
+    const autoItems = g => [g.sign.ok, g.ext.ok, g.max.ok, g.min.ok];
 
     // ================= 수파베이스 저장 =================
     const ERR_TEXT = {
@@ -1341,6 +1350,7 @@
       IS_ADMIN = !TEACHER_ME || TEACHER_ME.role === 'admin';
       CLASS_LIST = IS_ADMIN ? ALL_CLASSES.slice()
         : ALL_CLASSES.filter(c => (TEACHER_ME.classes || []).map(Number).includes(c));
+      grades = {}; gradesLoaded = false; gradesErr = ''; gradeDirty = false;
       roster = null; openClasses = []; teacherRows = {}; resetAnswerCache();   // 앞서 로그인했던 교사의 정보가 남지 않게
       firstExamInfo = true;   // 이 화면에 처음 들어왔을 때: 시험 중인 반이 있으면 그 반 탭부터 보여 줌
       document.getElementById('teacher-email').innerText = session.user.email +
@@ -1407,6 +1417,7 @@
       teacherRows = {};
       resetAnswerCache();
       roster = null;
+      grades = {}; gradesLoaded = false; gradeDirty = false;
       inspectStudentKey = null;
       closeDetailModal();
       document.getElementById('t-email').value = '';
@@ -1592,6 +1603,8 @@
       sync.innerText = '불러오는 중...';
       if (roster === null) await loadRoster();
       else if (forceAll && window.LeaveStatus) await LeaveStatus.load(sb);   // [새로고침]: 다른 선생님이 바꾼 전출·자퇴 표시도 반영
+      // 채점 점수: 처음 한 번과 [새로고침]·점수 저장 때만 받음 (15초마다 받지 않아 전송량 절약)
+      if (!gradesLoaded || forceAll === true) await loadGrades();
       // 이 회차의 답안만 불러옴 (다른 회차와 섞이지 않게)
       // 담당 교사는 자기 반 답안만 불러옴 (관리자는 모든 반)
       const scoped = q => {
@@ -3132,6 +3145,323 @@
       uiAlert('수행평가지 제출이 완료되었습니다!');
     }
 
+    // ================= 교사 채점 (점수 저장: 수파베이스 add_grades.sql) =================
+    // 영역별 배점 (총 20점): 1단계·3단계는 교사 입력, 2단계는 자동채점 후 수정 가능
+    const GRADE_AREAS = [
+      { id: 'a1', label: '1단계 주제·자료', max: 4, choices: [4, 3, 2, 1], ready: true, hint: '답안 작성·준비물 제출 (교사 입력)' },
+      { id: 'a2', label: '2단계 추세선 해석', max: 8, choices: [8, 6, 4, 2], ready: true },
+      { id: 'a3', label: '3단계 변화율·미래예측', max: 8, choices: [8, 6, 4, 2], ready: true, hint: '3-1·3-2 서술 확인 (교사 입력)' }
+    ];
+    const GRADE_TOTAL = GRADE_AREAS.reduce((s, a) => s + a.max, 0);
+    // 2단계: 자동채점 4문항(2-1 부호 모두, 2-2 극대·극소 1개 이상, 2-3 최댓값의 x, 2-3 최솟값의 x) 중 맞은 개수
+    //        (추세선을 작도하지 않은 학생은 0개)
+    function autoCount(item) {
+      const g = item && item.answerKey ? autoGrade(item) : null;
+      return g ? autoItems(g).filter(Boolean).length : 0;
+    }
+    // 3~4개 정답 8점 · 2개 6점 · 1개 4점 · 0개 2점
+    const stage2Score = n => n >= 3 ? 8 : n === 2 ? 6 : n === 1 ? 4 : 2;
+    const STAGE2_RULE = '2단계(8점) 자동채점 4문항 [2-1 부호 모두 · 2-2 극대·극소 1개 이상 · 2-3 최댓값의 x · 2-3 최솟값의 x] 중 3~4개 정답 8점 · 2개 6점 · 1개 4점 · 0개 2점';
+
+    let grades = {};          // student_key → { scores, auto, feedback, memo, confirmed, graded_by, graded_at }
+    let gradesLoaded = false, gradesErr = '', gradeDirty = false;
+
+    async function loadGrades() {
+      const { data, error } = await sb.rpc('calc_grade_list', { p_exam: EXAM_ID });
+      gradesLoaded = true;
+      if (error) {
+        const m = String(error.message || '') + ' ' + (error.code || '');
+        gradesErr = /calc_grade_list|PGRST202|could not find|does not exist/i.test(m)
+          ? '채점 점수를 저장하려면 수파베이스 SQL Editor에서 add_grades.sql을 실행하세요.'
+          : '채점 점수를 불러오지 못했습니다. [새로고침]을 눌러 보세요.';
+        console.error(error);
+        return;
+      }
+      gradesErr = '';
+      grades = {};
+      (data || []).forEach(g => grades[g.student_key] = g);
+    }
+
+    function scoreOf(key, id) {
+      const v = grades[key] && grades[key].scores ? grades[key].scores[id] : null;
+      return v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v);
+    }
+    function totalOf(key) {
+      const v = GRADE_AREAS.map(a => scoreOf(key, a.id));
+      return { sum: v.reduce((s, x) => s + (x || 0), 0), done: v.filter(x => x !== null).length };
+    }
+    // 채점할 때 저장해 둔 자동채점 결과 { n: 맞은 개수, score: 기준 점수 }
+    const savedAuto = key => (grades[key] && grades[key].auto && grades[key].auto.a2) || null;
+    // 채점한 뒤 답안이 바뀌어(응시 재개 등) 지금 자동채점 결과가 달라졌는지
+    function autoChanged(key) {
+      const s = savedAuto(key), it = teacherRows[key];
+      return !!(s && it && Number(s.n) !== autoCount(it));
+    }
+    // 선생님이 기준 점수와 다르게 직접 고친 2단계 점수인지 (자동 채점이 덮어쓰지 않음)
+    function isManual(key) {
+      const s = savedAuto(key), v = scoreOf(key, 'a2');
+      return !!s && v !== null && v !== Number(s.score);
+    }
+    function gradeStatus(key) {
+      const g = grades[key];
+      if (!g || !totalOf(key).done) return '미채점';
+      return g.confirmed ? '확정' : '채점함';
+    }
+
+    function gradeCell(key) {
+      if (gradesErr) return '<span class="text-slate-400 font-normal">-</span>';
+      const g = grades[key], t = totalOf(key);
+      if (!g || !t.done) return '<span class="text-slate-400 font-normal">미채점</span>';
+      return `<span class="${g.confirmed ? 'text-slate-800' : 'text-indigo-700'}">${t.sum}점</span>` +
+        (t.done < GRADE_AREAS.length ? ` <span class="text-[10px] font-normal text-slate-500">(${t.done}/${GRADE_AREAS.length}영역)</span>` : '') +
+        (isManual(key) ? ' <span class="text-[10px] font-normal text-sky-700" title="기준 점수와 다르게 직접 고친 점수">수정</span>' : '') +
+        (g.confirmed ? ' <i class="fa-solid fa-lock text-slate-400" title="확정됨"></i>' : '') +
+        (autoChanged(key) ? ' <span class="text-red-600" title="채점한 뒤 답안이 바뀌어 자동채점 결과가 달라졌습니다">⚠ 답안 바뀜</span>' : '');
+    }
+
+    function renderGradeBar() {
+      const el = document.getElementById('grade-bar');
+      if (!el) return;
+      if (gradesErr) {
+        el.className = 'p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs text-slate-600';
+        el.innerHTML = `<i class="fa-solid fa-circle-info mr-1"></i>${esc(gradesErr)}`;
+        return;
+      }
+      const keys = filteredKeys();
+      const done = keys.filter(k => scoreOf(k, 'a2') !== null).length;
+      const conf = keys.filter(k => grades[k] && grades[k].confirmed).length;
+      const changed = keys.filter(autoChanged).length;
+      const writing = keys.filter(k => examState(teacherRows[k]) === 'writing').length;
+      const btn = (act, cls, html, title) => `<button type="button" data-g="${act}" title="${title}" class="px-3 py-1.5 rounded-lg text-xs font-bold ${cls}">${html}</button>`;
+      el.className = 'p-4 rounded-xl border-2 border-indigo-200 bg-indigo-50/60 space-y-1.5';
+      el.innerHTML = `<div class="flex flex-wrap items-center gap-2">
+          <p class="text-sm font-bold text-indigo-900"><i class="fa-solid fa-marker mr-1"></i>채점 <span class="font-normal text-xs">(${esc(filterLabel())})</span>
+            — 2단계 ${done}/${keys.length}명 · 모두 채점 ${keys.filter(k => totalOf(k).done === GRADE_AREAS.length).length}명 · 확정 ${conf}명${changed ? ` · <span class="text-red-600">채점 뒤 답안 바뀜 ${changed}명</span>` : ''}</p>
+          <span class="flex-1"></span>
+          ${IS_ADMIN ? btn('auto', 'bg-indigo-600 hover:bg-indigo-700 text-white', '<i class="fa-solid fa-wand-magic-sparkles mr-1"></i>2단계 자동 채점', '현재 목록 학생의 2단계 점수를 자동채점 결과로 매김') +
+          btn('confirm', 'bg-white border border-slate-300 hover:bg-slate-100 text-slate-700', '<i class="fa-solid fa-lock mr-1"></i>점수 확정', '확정하면 점수를 고칠 수 없음 (이의신청 처리 뒤)') +
+          btn('unconfirm', 'bg-white border border-slate-300 hover:bg-slate-100 text-slate-500', '확정 풀기', '확정을 풀어 다시 고칠 수 있게 함') : ''}
+          ${btn('sheet', 'bg-emerald-600 hover:bg-emerald-700 text-white', '<i class="fa-solid fa-print mr-1"></i>채점 일람표 출력', '반별 점수 목록과 학생 확인 서명란을 A4로 출력')}
+        </div>
+        <p class="text-[11px] text-slate-600">${STAGE2_RULE} (추세선 미작도는 0개).${writing ? ` 아직 작성 중인 ${writing}명은 자동 채점에서 빠집니다.` : ''}<br>
+          1단계(4점)·3단계(8점)는 학생을 눌러 검토 창 아래 [채점]에서 입력하세요. 2단계 점수도 거기서 고칠 수 있습니다.</p>`;
+      el.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => {
+        const a = b.dataset.g;
+        if (a === 'auto') autoGradeStage2();
+        else if (a === 'confirm') confirmGrades(true);
+        else if (a === 'unconfirm') confirmGrades(false);
+        else if (a === 'sheet') printGradeSheet();
+      }));
+    }
+
+    async function saveGrades(rows) {
+      let saved = 0;
+      for (let i = 0; i < rows.length; i += 100) {
+        const { data, error } = await sb.rpc('calc_grade_save', { p_exam: EXAM_ID, p_rows: rows.slice(i, i + 100) });
+        if (error) return { saved, error };
+        saved += Number(data) || 0;
+      }
+      return { saved };
+    }
+    function gradeErrText(e) {
+      const m = String((e && e.message) || e);
+      return m.includes('NOT_ADMIN') ? '관리자 계정만 점수를 저장·확정할 수 있습니다.'
+        : /calc_grade_|PGRST202|could not find/i.test(m) ? '수파베이스에 채점 저장 기능이 없습니다. add_grades.sql을 실행하세요.'
+          : '저장 실패: ' + m;
+    }
+
+    // 현재 목록(반 탭·검색)의 2단계 점수를 자동채점 결과로 한꺼번에 매김
+    //  · 아직 작성 중인 학생, 확정된 학생, 선생님이 직접 고친 점수는 건너뜀
+    async function autoGradeStage2() {
+      await loadTeacherRows('fresh');   // 최신 답안으로 채점
+      const keys = filteredKeys();
+      const rows = [], skip = { same: 0, writing: 0, confirmed: 0, manual: 0 };
+      keys.forEach(k => {
+        const it = teacherRows[k];
+        if (examState(it) === 'writing') { skip.writing++; return; }
+        if (grades[k] && grades[k].confirmed) { skip.confirmed++; return; }
+        if (isManual(k)) { skip.manual++; return; }
+        const n = autoCount(it), sc = stage2Score(n), s = savedAuto(k);
+        if (scoreOf(k, 'a2') === sc && s && Number(s.n) === n) { skip.same++; return; }
+        rows.push({ key: k, scores: { a2: sc }, auto: { a2: { n, score: sc } } });
+      });
+      const notes = [skip.same && `이미 같은 점수 ${skip.same}명`, skip.writing && `아직 작성 중 ${skip.writing}명`,
+      skip.confirmed && `확정됨 ${skip.confirmed}명`, skip.manual && `직접 고친 점수 ${skip.manual}명`].filter(Boolean);
+      if (!rows.length) { alert('새로 채점할 학생이 없습니다.' + (notes.length ? '\n\n' + notes.join('\n') : '')); return; }
+      const dist = [5, 4, 3, 2].map(s => `${s}점 ${rows.filter(r => r.scores.a2 === s).length}명`).join(' · ');
+      if (!confirm(`[2단계 자동 채점] ${filterLabel()} ${rows.length}명의 2단계 점수를 매깁니다.\n\n${dist}` +
+        (notes.length ? `\n\n건너뜀: ${notes.join(', ')}` : '') + '\n\n(점수는 학생 검토 창에서 하나씩 고칠 수 있습니다)')) return;
+      const res = await saveGrades(rows);
+      await loadGrades();
+      renderTeacherDashboard();
+      alert(res.error ? gradeErrText(res.error) + `\n(${res.saved}명은 저장됨)` : `${res.saved}명의 2단계 점수를 저장했습니다.`);
+    }
+
+    // 점수 확정 / 확정 풀기 (반 탭 단위, '전체'면 모든 반)
+    async function confirmGrades(on) {
+      const cls = filterClasses();
+      if (cls && !cls.length) return;
+      const label = cls ? filterLabel() : '모든 반';
+      if (on) {
+        const need = GRADE_AREAS.filter(a => a.ready).length;
+        const notDone = Object.keys(teacherRows).filter(k => (!cls || cls.includes(classOf(teacherRows[k]))) &&
+          !isLeft(teacherRows[k].studentInfo) && totalOf(k).done < need).length;
+        if (!confirm(`${EXAM_LABEL} ${label} 학생의 점수를 확정합니다.\n확정하면 자동 채점이나 검토 창에서 점수를 고칠 수 없습니다.\n(이의신청 처리가 끝난 뒤 확정하세요)` +
+          (notDone ? `\n\n※ 아직 채점하지 않은 학생 ${notDone}명이 있습니다.` : '') +
+          (teacherSearch ? '\n※ 검색어와 관계없이 반 전체에 적용됩니다.' : ''))) return;
+      } else if (!confirm(`${EXAM_LABEL} ${label} 학생의 점수 확정을 풀까요?\n(점수를 다시 고칠 수 있게 됩니다)`)) return;
+      const { data, error } = await sb.rpc('calc_grade_confirm', { p_exam: EXAM_ID, p_classes: cls, p_on: on });
+      if (error) { alert(gradeErrText(error)); return; }
+      await loadGrades();
+      renderTeacherDashboard();
+      alert(`${Number(data) || 0}명의 점수를 ${on ? '확정했습니다' : '확정을 풀었습니다'}.`);
+    }
+
+    // 검토 창 아래의 채점 칸
+    function gradePanelHTML(key) {
+      if (gradesErr) return `<div class="border-t pt-3"><h4 class="font-bold text-slate-800">채점</h4><p class="text-slate-500">${esc(gradesErr)}</p></div>`;
+      const it = teacherRows[key], g = grades[key] || {};
+      const n = autoCount(it), sug = stage2Score(n), lock = !IS_ADMIN || !!g.confirmed, t = totalOf(key);
+      // 정해진 점수만 고를 수 있음 (1단계 4·3·2·1 / 2·3단계 8·6·4·2)
+      const opts = (a, cur) => '<option value="">-</option>' + a.choices
+        .map(v => `<option value="${v}" ${cur === v ? 'selected' : ''}>${v}</option>`).join('');
+      const rows = GRADE_AREAS.map(a => {
+        const cur = scoreOf(key, a.id);
+        let note = esc(a.hint || '');
+        if (a.id === 'a2') note = `자동채점 ${n}/${AUTO_ITEMS} 정답 → 기준 점수 <b>${sug}점</b>` +
+          (cur === null ? ' <span class="text-slate-400">(아직 저장 안 함)</span>' : cur !== sug ? ' <span class="text-sky-700 font-bold">(기준과 다르게 고친 점수)</span>' : '') +
+          (autoChanged(key) ? ` <span class="text-red-600 font-bold">⚠ 채점할 때는 ${Number(savedAuto(key).n)}/${AUTO_ITEMS} 정답이었음 (답안 바뀜)</span>` : '');
+        return `<tr class="border-b"><td class="py-1.5 font-semibold">${esc(a.label)}</td>
+          <td class="whitespace-nowrap">${a.ready ? `<select data-area="${a.id}" ${lock ? 'disabled' : ''} class="border rounded px-2 py-1 font-bold">${opts(a, cur === null && a.id === 'a2' && !lock ? sug : cur)}</select>` : '<span class="text-slate-400 px-2">-</span>'} / ${a.max}점</td>
+          <td class="text-slate-600">${note}</td></tr>`;
+      }).join('');
+      return `<div id="grade-panel" class="border-t-2 border-indigo-300 pt-3 space-y-2">
+        <h4 class="font-bold text-indigo-900"><i class="fa-solid fa-marker mr-1"></i>채점 — 합계 ${t.sum} / ${GRADE_TOTAL}점
+          ${g.confirmed ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-slate-600 text-white text-[10px]"><i class="fa-solid fa-lock mr-0.5"></i>확정됨</span>' : ''}
+          ${g.graded_at ? `<span class="font-normal text-slate-400 text-[11px] ml-1">저장 ${esc(fmtTime(g.graded_at))}${g.graded_by ? ' · ' + esc(g.graded_by) : ''}</span>` : ''}</h4>
+        <table class="w-full text-left border-collapse">${rows}</table>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div><p class="font-semibold text-slate-700">피드백 <span class="font-normal text-slate-400">(학생 출력물에 인쇄됨)</span></p>
+            <textarea data-gf="feedback" rows="3" ${lock ? 'disabled' : ''} class="w-full p-2 border rounded text-xs"></textarea></div>
+          <div><p class="font-semibold text-slate-700">세특 메모 <span class="font-normal text-slate-400">(교사용 · 출력되지 않음, 엑셀에는 포함)</span></p>
+            <textarea data-gf="memo" rows="3" ${lock ? 'disabled' : ''} class="w-full p-2 border rounded text-xs"></textarea></div>
+        </div>
+        ${lock ? `<p class="text-slate-500">${g.confirmed ? '확정된 점수입니다. 고치려면 목록 위 [확정 풀기]를 먼저 누르세요.' : '점수는 관리자 계정만 저장할 수 있습니다.'}</p>`
+          : `<div class="flex justify-end gap-2">
+            <button type="button" data-gs="save" class="px-4 py-1.5 rounded-lg bg-white border border-indigo-300 hover:bg-indigo-50 text-indigo-700 font-bold">저장</button>
+            <button type="button" data-gs="next" class="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">저장하고 다음 학생 ▶</button></div>`}
+      </div>`;
+    }
+
+    function bindGradePanel(key) {
+      gradeDirty = false;
+      const p = document.getElementById('grade-panel');
+      if (!p) return;
+      const g = grades[key] || {};
+      const fb = p.querySelector('[data-gf="feedback"]'), mm = p.querySelector('[data-gf="memo"]');
+      if (fb) fb.value = g.feedback || '';
+      if (mm) mm.value = g.memo || '';
+      p.addEventListener('input', () => { gradeDirty = true; });
+      p.addEventListener('change', () => { gradeDirty = true; });
+      p.querySelectorAll('[data-gs]').forEach(b => b.addEventListener('click', async () => {
+        const ok = await saveGradePanel(key);
+        if (ok && b.dataset.gs === 'next') moveDetail(1);
+      }));
+    }
+
+    async function saveGradePanel(key) {
+      const p = document.getElementById('grade-panel'), it = teacherRows[key];
+      if (!p || !it) return false;
+      const scores = {};
+      p.querySelectorAll('select[data-area]').forEach(s => { scores[s.dataset.area] = s.value === '' ? null : Number(s.value); });
+      const bad = GRADE_AREAS.find(a => scores[a.id] != null && !a.choices.includes(scores[a.id]));
+      if (bad) { alert(`${bad.label} 점수는 ${bad.choices.join('·')}점 중에서만 고를 수 있습니다.`); return false; }
+      const n = autoCount(it);
+      const row = {
+        key, scores, auto: { a2: { n, score: stage2Score(n) } },
+        feedback: p.querySelector('[data-gf="feedback"]').value, memo: p.querySelector('[data-gf="memo"]').value
+      };
+      const btns = p.querySelectorAll('[data-gs]');
+      btns.forEach(b => b.disabled = true);
+      const res = await saveGrades([row]);
+      if (res.error || !res.saved) {
+        btns.forEach(b => b.disabled = false);
+        alert(res.error ? gradeErrText(res.error) : '저장되지 않았습니다. (확정된 점수이거나 감춘 답안입니다)');
+        return false;
+      }
+      gradeDirty = false;
+      await loadGrades();
+      renderTeacherDashboard();
+      showToast('채점을 저장했습니다.');
+      if (inspectStudentKey === key) openDetailModal(key, true);
+      return true;
+    }
+
+    // 학생 출력물 2쪽 아래의 점수·피드백·학생 확인란
+    function gradePrintHTML(key) {
+      const g = grades[key] || {}, t = totalOf(key), s = savedAuto(key);
+      const c = 'padding:4px;border:1px solid #94a3b8;';
+      const cell = a => {
+        const v = scoreOf(key, a.id);
+        return (v === null ? '<span style="display:inline-block;width:14px"></span>' : `<b style="font-size:10.5pt">${v}</b>`) + ` / ${a.max}점` +
+          (a.id === 'a2' && s && v !== null ? `<div style="font-size:7pt;color:#64748b">자동채점 ${Number(s.n)}/${AUTO_ITEMS} 정답</div>` : '');
+      };
+      return `<div style="border:1px solid #94a3b8;padding:6px;font-size:8.5pt;margin-top:10px;">
+          <p style="font-weight:bold;margin:0 0 4px 0;font-size:9pt;">[교사 평가 및 피드백] (총점: ${GRADE_TOTAL}점 만점)</p>
+          <table style="width:100%;border-collapse:collapse;text-align:center;">
+            <tr style="background:#f1f5f9;"><th style="${c}">영역</th>${GRADE_AREAS.map(a => `<th style="${c}">${esc(a.label)}</th>`).join('')}<th style="${c}">합계</th></tr>
+            <tr><td style="${c}font-weight:bold;">점수</td>${GRADE_AREAS.map(a => `<td style="${c}">${cell(a)}</td>`).join('')}
+              <td style="${c}">${t.done ? `<b style="font-size:10.5pt">${t.sum}</b>` : '<span style="display:inline-block;width:14px"></span>'} / ${GRADE_TOTAL}점${t.done && t.done < GRADE_AREAS.length ? '<div style="font-size:7pt;color:#64748b">(채점 중)</div>' : ''}</td></tr>
+          </table>
+          <div style="min-height:14mm;margin-top:4px;border:1px dashed #cbd5e1;padding:3px 5px;white-space:pre-line;"><span style="color:#94a3b8">피드백:</span> ${esc(g.feedback || '')}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:7px;font-size:8.8pt;">
+            <span>결과 확인: □ 이상 없음 &nbsp; □ 이의 있음</span>
+            <span>확인일: 20&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.</span>
+            <span>학생 서명: ______________</span>
+          </div>
+        </div>`;
+    }
+
+    // 반별 채점 일람표 (반마다 A4 1쪽, 학생 확인 서명란 포함). 미접속 학생도 빈칸으로 넣음
+    function printGradeSheet() {
+      const keys = filteredKeys();
+      const absent = absentStudents(filterClasses(), true);
+      const rows = [
+        ...keys.map(k => { const i = teacherRows[k].studentInfo || {}; return { key: k, it: teacherRows[k], cls: Number(i.class), num: Number(i.num), name: i.name, state: STATE_TXT[examState(teacherRows[k])] }; }),
+        ...absent.map(r => ({ key: null, cls: Number(r.class), num: Number(r.num), name: r.name, state: '미접속' }))
+      ];
+      if (!rows.length) { alert('출력할 학생이 없습니다.'); return; }
+      const byClass = {};
+      rows.forEach(r => (byClass[r.cls] = byClass[r.cls] || []).push(r));
+      const c = 'border:1px solid #64748b;padding:3px 4px;';
+      const today = new Date().toLocaleDateString('ko-KR');
+      document.getElementById('print-area').innerHTML = Object.keys(byClass).sort((a, b) => a - b).map(cl => {
+        const list = byClass[cl].sort((a, b) => a.num - b.num);
+        const graded = list.filter(r => r.key && totalOf(r.key).done).length;
+        return `<div class="print-page">
+          <div style="border-bottom:2px solid #4f46e5;padding-bottom:4px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:flex-end;">
+            <h1 style="font-size:13pt;font-weight:bold;margin:0;">[미적분Ⅰ] ${esc(EXAM_LABEL)} 수행평가 채점 일람표 — ${Number(cl)}반</h1>
+            <span style="font-size:8.5pt;color:#475569;">출력 ${esc(today)} · 채점 ${graded}/${list.length}명</span>
+          </div>
+          <table style="width:100%;border-collapse:collapse;text-align:center;font-size:8.8pt;">
+            <tr style="background:#f1f5f9;"><th style="${c}">번호</th><th style="${c}">이름</th><th style="${c}">상태</th><th style="${c}">자동<br>채점</th>
+              ${GRADE_AREAS.map(a => `<th style="${c}">${esc(a.label)}<br><span style="font-weight:normal">(${a.max})</span></th>`).join('')}
+              <th style="${c}">합계<br><span style="font-weight:normal">(${GRADE_TOTAL})</span></th><th style="${c}">부정<br>행위</th><th style="${c}width:24mm;">학생 확인<br>(서명)</th></tr>
+            ${list.map(r => {
+          const t = r.key ? totalOf(r.key) : { done: 0, sum: 0 };
+          return `<tr><td style="${c}">${r.num}</td><td style="${c}">${esc(r.name)}</td><td style="${c}font-size:7.5pt">${esc(r.state)}</td>
+                <td style="${c}">${r.key ? autoCount(r.it) + '/' + AUTO_ITEMS : ''}</td>
+                ${GRADE_AREAS.map(a => { const v = r.key ? scoreOf(r.key, a.id) : null; return `<td style="${c}">${v === null ? '' : v}</td>`; }).join('')}
+                <td style="${c}font-weight:bold">${t.done ? t.sum : ''}</td><td style="${c}">${r.key ? (r.it.pauseCount || 0) : ''}</td><td style="${c}height:7mm"></td></tr>`;
+        }).join('')}
+          </table>
+          <p style="font-size:8pt;color:#475569;margin:6px 0 0 0;">${STAGE2_RULE}</p>
+          <p style="text-align:right;font-size:9.5pt;margin-top:10mm;">채점 교사: ________________ (인)</p>
+        </div>`;
+      }).join('');
+      requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+    }
+
     // ================= 교사 대시보드 =================
     function studentLabel(info) {
       return `${info.grade || '?'}학년 ${info.class || '?'}반 ${info.num || '?'}번 ${info.name || '익명'}`;
@@ -3238,7 +3568,8 @@
       } else subEl.innerHTML = '';
       renderAbsentPanel();
       renderLeavePanel();
-      if (!keys.length) tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-xs text-slate-400">${teacherSearch ? '검색 결과가 없습니다.' : `${filterLabel()}에 접속한 학생이 아직 없습니다.`}</td></tr>`;
+      renderGradeBar();
+      if (!keys.length) tbody.innerHTML = `<tr><td colspan="8"class="p-6 text-center text-xs text-slate-400">${teacherSearch ? '검색 결과가 없습니다.' : `${filterLabel()}에 접속한 학생이 아직 없습니다.`}</td></tr>`;
       let submitted = 0;
 
       keys.forEach(key => {
@@ -3253,6 +3584,7 @@
           <td class="p-3 text-slate-600 truncate max-w-xs">${esc(a['s1-topic'] || '(미작성)')}</td>
           <td class="p-3 text-xs">${item.trend ? `<span class="font-bold">${item.trend.degree}차</span> <span class="text-slate-500">(R² ${item.trend.r2.toFixed(3)})</span>${item.trendMismatch ? ' <span class="text-red-600 font-bold" title="저장된 추세선이 데이터와 다름">⚠</span>' : ''}` : '<span class="text-slate-400">미작도</span>'}</td>
           <td class="p-3 text-xs font-bold">${item.answerKey ? gradeSummary(item) : '<span class="text-slate-400 font-normal">-</span>'}</td>
+          <td class="p-3 text-xs font-bold whitespace-nowrap">${gradeCell(key)}</td>
           <td class="p-3">
             <div class="flex items-center space-x-2">
               <div class="w-16 bg-slate-200 rounded-full h-2"><div class="bg-indigo-600 h-2 rounded-full" style="width:${Number(item.progress) || 0}%"></div></div>
@@ -3400,8 +3732,7 @@
     function gradeSummary(item) {
       const g = autoGrade(item);
       if (!g) return '';
-      const n = [g.sign.ok, g.maxX.ok, g.minX.ok, g.max.ok, g.min.ok].filter(Boolean).length;
-      return `${n}/5`;
+      return `${autoItems(g).filter(Boolean).length}/${AUTO_ITEMS}`;
     }
 
     // 교사용 자동 채점: 학생 추세선 기준으로 저장된 정답과 비교
@@ -3417,9 +3748,8 @@
         <p class="text-slate-600">저장된 주요 점: ${pts}</p>
         <table class="w-full text-left border-collapse mt-1">
           <tr class="border-b"><th class="py-1">문항</th><th>정답</th><th>학생 답</th><th>결과</th></tr>
-          <tr class="border-b"><td class="py-1">2-1 f'(x) 부호 (⋯ 칸)</td><td>${(key.signTable?.signs || []).map(v => SIGN_TXT[v]).join(' ')}</td><td>${(item.answers?.['s2-sign']?.signs || []).map(v => v ? SIGN_TXT[v] : '?').join(' ') || '-'}</td><td>${mark(g.sign.ok)} <span class="text-slate-500">(${g.sign.total}칸 중 ${g.sign.matched}칸)</span></td></tr>
-          <tr class="border-b"><td class="py-1">2-2 극대인 x</td><td>${(key.maxXs || []).join(', ') || '(없음)'}</td><td>${esc(existTxt(item.answers?.['s2-ext-exist']))} ${esc(fmtXs(item.answers?.['s2-maxx-list']))}</td><td>${mark(g.maxX.ok)}</td></tr>
-          <tr class="border-b"><td class="py-1">2-2 극소인 x</td><td>${(key.minXs || []).join(', ') || '(없음)'}</td><td>${esc(existTxt(item.answers?.['s2-ext-exist']))} ${esc(fmtXs(item.answers?.['s2-minx-list']))}</td><td>${mark(g.minX.ok)}</td></tr>
+          <tr class="border-b"><td class="py-1">2-1 f'(x) 부호 (⋯ 칸)</td><td>${(key.signTable?.signs || []).map(v => SIGN_TXT[v]).join(' ')}</td><td>${(item.answers?.['s2-sign']?.signs || []).map(v => v ? SIGN_TXT[v] : '?').join(' ') || '-'}</td><td>${mark(g.sign.ok)} <span class="text-slate-500">(${g.sign.total}칸 중 ${g.sign.matched}칸 · 모두 맞아야 정답)</span></td></tr>
+          <tr class="border-b"><td class="py-1">2-2 극대·극소 <span class="text-slate-500">(1개 이상 맞으면 정답)</span></td><td>극대 x: ${(key.maxXs || []).join(', ') || '(없음)'}<br>극소 x: ${(key.minXs || []).join(', ') || '(없음)'}</td><td>${esc(existTxt(item.answers?.['s2-ext-exist']))}<br>극대 ${esc(fmtXs(item.answers?.['s2-maxx-list']))}<br>극소 ${esc(fmtXs(item.answers?.['s2-minx-list']))}</td><td>${mark(g.ext.ok)} <span class="text-slate-500">(맞은 x ${g.maxX.matched + g.minX.matched}개)</span></td></tr>
           <tr class="border-b"><td class="py-1">2-3 최댓값을 갖는 x</td><td>${extAtX(item).max} <span class="text-slate-500">(최댓값 ${key.maxVal})</span></td><td>${esc(item.answers?.['s2-max-val'] || '-')}</td><td>${mark(g.max.ok)}</td></tr>
           <tr><td class="py-1">2-3 최솟값을 갖는 x</td><td>${extAtX(item).min} <span class="text-slate-500">(최솟값 ${key.minVal})</span></td><td>${esc(item.answers?.['s2-min-val'] || '-')}</td><td>${mark(g.min.ok)}</td></tr>
         </table></div>`;
@@ -3437,6 +3767,7 @@
     }
 
     function openDetailModal(key, fromRefresh) {
+      if (fromRefresh && gradeDirty) return;   // 채점 칸에 입력 중이면 다시 그리지 않음 (입력한 내용이 지워지지 않게)
       inspectStudentKey = key;
       if (!fromRefresh) refreshOneAnswer(key);
       const item = teacherRows[key];
@@ -3482,8 +3813,10 @@
             ${pauseHistory(item).map((h, i) => `<tr class="border-b"><td class="py-1">${i + 1}</td><td>${esc(fmtClock(h.at))}</td><td>${esc(h.reason)}</td><td>${h.auto ? '<span class="text-slate-500">경고 후 자동 계속</span>' : h.releasedAt ? `해제 ${esc(fmtClock(h.releasedAt))}${h.by ? ' · ' + esc(h.by) : ''}` : '<span class="text-red-600 font-bold">해제 안 됨</span>'}</td></tr>`).join('')}
           </table>` : '<p class="text-slate-500">부정행위 기록이 없습니다.</p>'}
         </div>
+        ${gradePanelHTML(key)}
         <p class="text-slate-400 text-right">${item.reopenCount ? `응시 재개 ${item.reopenCount}회 (최근 ${esc(item.reopenedAt)}) · ` : ''}시작: ${esc(item.startTime || '-')} · 마지막 저장: ${esc(item.updatedAt || '-')} ${item.submittedAt ? ' · 제출: ' + esc(item.submittedAt) : ''}</p>`;
 
+      bindGradePanel(key);
       document.getElementById('detail-modal').classList.remove('hidden');
       document.getElementById('btn-release').classList.toggle('hidden', !item.paused);
       updateModalNav();
@@ -3500,7 +3833,14 @@
       if (!keys.length) return;
       let i = keys.indexOf(inspectStudentKey);
       i = i < 0 ? 0 : Math.min(keys.length - 1, Math.max(0, i + step));
-      if (keys[i] !== inspectStudentKey) openDetailModal(keys[i]);
+      if (keys[i] !== inspectStudentKey && leaveGradeOk()) openDetailModal(keys[i]);
+    }
+    // 저장하지 않은 채점 내용이 있으면 확인
+    function leaveGradeOk() {
+      if (!gradeDirty) return true;
+      if (!confirm('저장하지 않은 채점 내용(점수·피드백·메모)이 있습니다.\n저장하지 않고 넘어갈까요?')) return false;
+      gradeDirty = false;
+      return true;
     }
     function updateModalNav() {
       const keys = filteredKeys(), i = keys.indexOf(inspectStudentKey);
@@ -3508,12 +3848,17 @@
     }
     document.addEventListener('keydown', e => {
       if (document.getElementById('detail-modal').classList.contains('hidden')) return;
+      // 채점 칸(점수 상자·피드백·메모)에서 누른 화살표·Esc는 글 편집용이므로 학생 이동·창 닫기로 쓰지 않음
+      const tg = e.target;
+      if (tg && ['TEXTAREA', 'SELECT', 'INPUT'].includes(tg.tagName)) return;
       if (e.key === 'ArrowLeft') moveDetail(-1);
       else if (e.key === 'ArrowRight') moveDetail(1);
       else if (e.key === 'Escape') closeDetailModal();
     });
 
     function closeDetailModal() {
+      if (!document.getElementById('detail-modal').classList.contains('hidden') && !leaveGradeOk()) return;
+      gradeDirty = false;
       document.getElementById('detail-modal').classList.add('hidden');
       if (modalChart) { modalChart.destroy(); modalChart = null; }
     }
@@ -3608,7 +3953,7 @@
             <tr><th style="${TH}">극대·극소 판단 근거</th><td style="${TD}">${pre(a['s2-ext-reason'])}</td></tr>
             <tr><th style="${TH}">2-3. 최댓값·최솟값을 갖는 x</th><td style="${TD}">최댓값: x = ${esc(a['s2-max-val'] || '-')} &nbsp;/&nbsp; 최솟값: x = ${esc(a['s2-min-val'] || '-')}</td></tr>
           </table>
-          ${(() => { const g = autoGrade(item); return g ? `<p style="font-size:8.8pt;margin:4px 0 0 0;color:#92400e;"><strong>자동 채점:</strong> 2-1 f'(x) 부호 ${g.sign.matched}/${g.sign.total} · 극대 x ${g.maxX.ok ? '○' : '×'} · 극소 x ${g.minX.ok ? '○' : '×'} · 최댓값의 x ${g.max.ok ? '○' : '×'} · 최솟값의 x ${g.min.ok ? '○' : '×'} &nbsp;(정답: 극대 x ${(item.answerKey.maxXs || []).join(', ') || '없음'} / 극소 x ${(item.answerKey.minXs || []).join(', ') || '없음'} / 최댓값 x = ${extAtX(item).max} / 최솟값 x = ${extAtX(item).min})</p>` : ''; })()}
+          ${(() => { const g = autoGrade(item); return g ? `<p style="font-size:8.8pt;margin:4px 0 0 0;color:#92400e;"><strong>자동 채점:</strong> ${autoItems(g).filter(Boolean).length}/${AUTO_ITEMS} — 2-1 부호 ${g.sign.ok ? '○' : '×'} (${g.sign.matched}/${g.sign.total}칸) · 2-2 극대·극소 ${g.ext.ok ? '○' : '×'} · 최댓값의 x ${g.max.ok ? '○' : '×'} · 최솟값의 x ${g.min.ok ? '○' : '×'} &nbsp;(정답: 극대 x ${(item.answerKey.maxXs || []).join(', ') || '없음'} / 극소 x ${(item.answerKey.minXs || []).join(', ') || '없음'} / 최댓값 x = ${extAtX(item).max} / 최솟값 x = ${extAtX(item).min})</p>` : ''; })()}
 
           <h3 style="${H3}">3단계 | 현재 순간변화율 산출 및 미래 예측</h3>
           <p style="font-size:9pt;font-weight:bold;margin:8px 0 4px 0;">3-1. 증가·감소가 바뀌는 구간별 변화 양상과 실제 현상</p>
@@ -3618,22 +3963,9 @@
             <tr><th style="${TH}">(2) 순간변화율 f'(x)</th><td style="${TD}">${esc(a['s3-curr-dfx'])}</td></tr>
           </table>
           <p style="font-size:9pt;font-weight:bold;margin:6px 0 4px 0;">(3) 순간 변화율 해석 및 전망 예측</p>
-          <div style="border:1px solid #cbd5e1;padding:8px;min-height:55mm;font-size:9.3pt;line-height:1.6;white-space:pre-line;">${esc(a['s3-essay'])}</div>
+          <div style="border:1px solid #cbd5e1;padding:8px;min-height:48mm;font-size:9.3pt;line-height:1.6;white-space:pre-line;">${esc(a['s3-essay'])}</div>
 
-          <div style="border:1px solid #94a3b8;padding:6px;font-size:8.5pt;margin-top:10px;">
-            <p style="font-weight:bold;margin:0 0 4px 0;font-size:9pt;">[교사 평가 및 피드백] (총점: 20점 만점)</p>
-            <table style="width:100%;border-collapse:collapse;text-align:center;" border="1">
-              <tr style="background:#f1f5f9;">
-                <th style="padding:3px;">영역</th>
-                <th style="padding:3px;">1단계 주제·자료</th>
-                <th style="padding:3px;">2단계 추세선 해석</th>
-                <th style="padding:3px;">3단계 변화율·미래예측</th>
-                <th style="padding:3px;">합계</th>
-              </tr>
-              <tr><td style="padding:6px;font-weight:bold;">점수</td><td> / 4점</td><td> / 8점</td><td> / 8점</td><td> / 20점</td></tr>
-            </table>
-            <div style="height:18mm;margin-top:4px;border:1px dashed #cbd5e1;padding:3px;color:#94a3b8;">피드백:</div>
-          </div>
+          ${gradePrintHTML(key)}
         </div>`;
     }
 
@@ -3649,30 +3981,33 @@
 
     async function exportCSV() {
       await loadTeacherRows('fresh');   // 내보내기 직전에 모든 학생의 최신 답안을 받음
+      await loadGrades();               // 최신 채점 점수
       const keys = filteredKeys();
       const absent = absentStudents(filterClasses(), true);   // 미접속 학생도 성적 처리용으로 함께 넣음
       if (!keys.length && !absent.length) { alert('내보낼 학생이 없습니다.'); return; }
       const ox = g => g ? (g.ok ? 'O' : 'X') : '';
       const head = ['학년', '반', '번호', '이름', '상태', '진행률(%)', '탐구 주제', '추세선 차수', 'R²',
-        '자동채점(5문항 중 정답 수)', '2-1 부호 맞은 칸', '2-1 부호 전체 칸', '2-2 극대 x', '2-2 극소 x', '2-3 최댓값 x', '2-3 최솟값 x',
+        '자동채점(4문항 중 정답 수)', '2-1 부호 맞은 칸', '2-1 부호 전체 칸', '2-1 부호(모두)', '2-2 극대·극소', '2-3 최댓값 x', '2-3 최솟값 x',
         '추세선 불일치 경고', '부정행위 횟수', '부정행위 기록', '응시 재개 횟수', '시작 시각', '제출 시각',
-        '1단계 점수(4)', '2단계 점수(8)', '3단계 점수(8)', '합계(20)'];
+        '채점 상태', '피드백', '세특 메모',
+        ...GRADE_AREAS.map(a => `${a.label}(${a.max})`), `합계(${GRADE_TOTAL})`];
       const lines = [head.map(csvCell).join(',')];
       const colName = i => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
-      const colFrom = colName(head.indexOf('1단계 점수(4)')), colTo = colName(head.indexOf('3단계 점수(8)'));
+      const colFrom = colName(head.length - 1 - GRADE_AREAS.length), colTo = colName(head.length - 2);
       keys.forEach((k, idx) => {
         const it = teacherRows[k], info = it.studentInfo || {}, a = it.answers || {};
         const g = it.answerKey ? autoGrade(it) : null;
-        const n = g ? [g.sign.ok, g.maxX.ok, g.minX.ok, g.max.ok, g.min.ok].filter(Boolean).length : '';
+        const n = g ? autoItems(g).filter(Boolean).length : '';
         const row = idx + 2;   // 엑셀 행 번호 (합계 수식용)
         lines.push([
           Number(info.grade) || '', Number(info.class) || '', Number(info.num) || '', info.name || '',
           STATE_TXT[examState(it)], Number(it.progress) || 0, a['s1-topic'] || '',
           it.trend ? it.trend.degree : '', it.trend ? Number(it.trend.r2.toFixed(3)) : '',
           n, g ? g.sign.matched : '', g ? g.sign.total : '',
-          ox(g?.maxX), ox(g?.minX), ox(g?.max), ox(g?.min),
+          ox(g?.sign), ox(g?.ext), ox(g?.max), ox(g?.min),
           it.trendMismatch ? '확인 필요' : '', it.pauseCount || 0, pauseHistoryText(it), it.reopenCount || 0, it.startTime || '', it.submittedAt || '',
-          '', '', ''
+          gradeStatus(k), (grades[k] && grades[k].feedback) || '', (grades[k] && grades[k].memo) || '',
+          ...GRADE_AREAS.map(ar => { const v = scoreOf(k, ar.id); return v === null ? '' : v; })
         ].map(csvCell).join(',') + `,=SUM(${colFrom}${row}:${colTo}${row})`);
       });
       absent.forEach((r, i) => {
