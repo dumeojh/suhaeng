@@ -254,7 +254,7 @@
         <span>시험 시작하기 (카운트다운 시작)</span>
       </button>
       <a href="../" class="block text-xs text-slate-400 hover:text-indigo-600 hover:underline">← 회차 선택 화면으로</a>
-      <p class="text-[10px] text-slate-300">버전 2026-12-01d · <span class="exam-label"></span></p>
+      <p class="text-[10px] text-slate-300">버전 2026-12-01e · <span class="exam-label"></span></p>
     </div>
 
     <!-- ================= 시험 종료 화면 (문항은 보이지 않음) ================= -->
@@ -3257,7 +3257,7 @@
           <p class="text-sm font-bold text-indigo-900"><i class="fa-solid fa-marker mr-1"></i>채점 <span class="font-normal text-xs">(${esc(filterLabel())})</span>
             — 2단계 ${done}/${keys.length}명 · 모두 채점 ${keys.filter(k => totalOf(k).done === GRADE_AREAS.length).length}명 · 확정 ${conf}명${changed ? ` · <span class="text-red-600">채점 뒤 답안 바뀜 ${changed}명</span>` : ''}</p>
           <span class="flex-1"></span>
-          ${IS_ADMIN ? btn('auto', 'bg-indigo-600 hover:bg-indigo-700 text-white', '<i class="fa-solid fa-wand-magic-sparkles mr-1"></i>2단계 자동 채점', '현재 목록 학생의 2단계 점수를 자동채점 결과로 매김') +
+          ${IS_ADMIN ? btn('auto', 'bg-indigo-600 hover:bg-indigo-700 text-white', '<i class="fa-solid fa-wand-magic-sparkles mr-1"></i>2단계 자동 채점·다시 채점', '현재 목록 학생의 2단계 점수를 자동채점 결과로 매김 (이미 채점한 학생도 바뀐 기준으로 다시 매김)') +
           btn('confirm', 'bg-white border border-slate-300 hover:bg-slate-100 text-slate-700', '<i class="fa-solid fa-lock mr-1"></i>점수 확정', '확정하면 점수를 고칠 수 없음 (이의신청 처리 뒤)') +
           btn('unconfirm', 'bg-white border border-slate-300 hover:bg-slate-100 text-slate-500', '확정 풀기', '확정을 풀어 다시 고칠 수 있게 함') : ''}
           ${btn('sheet', 'bg-emerald-600 hover:bg-emerald-700 text-white', '<i class="fa-solid fa-print mr-1"></i>채점 일람표 출력', '반별 점수 목록과 학생 확인 서명란을 A4로 출력')}
@@ -3295,25 +3295,40 @@
       await loadTeacherRows('fresh');   // 최신 답안으로 채점
       await loadGrades();               // 최신 점수 (확정·직접 고친 점수 확인용)
       const keys = filteredKeys();
-      const rows = [], skip = { same: 0, writing: 0, confirmed: 0, manual: 0, notLoaded: 0 };
+      const rows = [], manualRows = [], skip = { same: 0, writing: 0, confirmed: 0, notLoaded: 0 };
       keys.forEach(k => {
         const it = teacherRows[k];
         if (examState(it) === 'writing') { skip.writing++; return; }
         if (!answerReady(k)) { skip.notLoaded++; return; }
         if (grades[k] && grades[k].confirmed) { skip.confirmed++; return; }
-        if (isManual(k)) { skip.manual++; return; }
-        const n = autoCount(it), sc = stage2Score(n), s = savedAuto(k);
-        if (scoreOf(k, 'a2') === sc && s && Number(s.n) === n) { skip.same++; return; }
-        rows.push({ key: k, scores: { a2: sc }, auto: { a2: { n, score: sc } } });
+        const n = autoCount(it), sc = stage2Score(n), s = savedAuto(k), old = scoreOf(k, 'a2');
+        if (old === sc && s && Number(s.n) === n) { skip.same++; return; }
+        // 1단계·3단계 점수, 피드백·세특 메모는 그대로 두고 2단계만 바꿈
+        const g = grades[k] || {};
+        const row = {
+          key: k, scores: { ...(g.scores || {}), a2: sc }, auto: { ...(g.auto || {}), a2: { n, score: sc } },
+          feedback: g.feedback || '', memo: g.memo || '', old
+        };
+        (isManual(k) ? manualRows : rows).push(row);
       });
+      // 선생님이 직접 고친 2단계 점수도 다시 채점할지 물어봄
+      if (manualRows.length && confirm(`[2단계 다시 채점] 선생님이 직접 고친 2단계 점수가 ${manualRows.length}명 있습니다.\n\n` +
+        manualRows.map(r => `· ${studentLabel(teacherRows[r.key].studentInfo || {})}: ${r.old}점 → ${r.scores.a2}점`).slice(0, 15).join('\n') +
+        (manualRows.length > 15 ? `\n· … 외 ${manualRows.length - 15}명` : '') +
+        '\n\n이 학생들도 자동채점 점수로 다시 매길까요?\n[확인] 다시 매김 / [취소] 직접 고친 점수 유지')) rows.push(...manualRows);
+      else skip.manual = manualRows.length;
       const notes = [skip.same && `이미 같은 점수 ${skip.same}명`, skip.writing && `아직 작성 중 ${skip.writing}명`,
-      skip.confirmed && `확정됨 ${skip.confirmed}명`, skip.manual && `직접 고친 점수 ${skip.manual}명`,
+      skip.confirmed && `확정됨 ${skip.confirmed}명 (다시 채점하려면 [확정 풀기] 먼저)`, skip.manual && `직접 고친 점수 유지 ${skip.manual}명`,
       skip.notLoaded && `답안을 받지 못함 ${skip.notLoaded}명 (인터넷 확인 후 다시 누르세요)`].filter(Boolean);
-      if (!rows.length) { alert('새로 채점할 학생이 없습니다.' + (notes.length ? '\n\n' + notes.join('\n') : '')); return; }
+      if (!rows.length) { alert('새로 채점하거나 점수가 바뀌는 학생이 없습니다.' + (notes.length ? '\n\n' + notes.join('\n') : '')); return; }
       const dist = [8, 6, 4, 2].map(s => `${s}점 ${rows.filter(r => r.scores.a2 === s).length}명`).join(' · ');
+      const fresh = rows.filter(r => r.old === null).length, changed = rows.filter(r => r.old !== null && r.old !== r.scores.a2);
       if (!confirm(`[2단계 자동 채점] ${filterLabel()} ${rows.length}명의 2단계 점수를 매깁니다.\n\n${dist}` +
-        (notes.length ? `\n\n건너뜀: ${notes.join(', ')}` : '') + '\n\n(점수는 학생 검토 창에서 하나씩 고칠 수 있습니다)')) return;
-      const res = await saveGrades(rows);
+        `\n\n· 처음 채점 ${fresh}명` + (changed.length ? `\n· 점수가 바뀌는 학생 ${changed.length}명: ` +
+          changed.slice(0, 10).map(r => `${(teacherRows[r.key].studentInfo || {}).class}반 ${(teacherRows[r.key].studentInfo || {}).num}번 ${r.old}→${r.scores.a2}`).join(', ') +
+          (changed.length > 10 ? ` 외 ${changed.length - 10}명` : '') : '') +
+        (notes.length ? `\n\n건너뜀: ${notes.join(', ')}` : '') + '\n\n(1단계·3단계 점수와 피드백·메모는 그대로입니다)')) return;
+      const res = await saveGrades(rows.map(({ old, ...r }) => r));
       await loadGrades();
       renderTeacherDashboard();
       alert(res.error ? gradeErrText(res.error) + `\n(${res.saved}명은 저장됨)` : `${res.saved}명의 2단계 점수를 저장했습니다.`);
