@@ -254,7 +254,7 @@
         <span>시험 시작하기 (카운트다운 시작)</span>
       </button>
       <a href="../" class="block text-xs text-slate-400 hover:text-indigo-600 hover:underline">← 회차 선택 화면으로</a>
-      <p class="text-[10px] text-slate-300">버전 2026-12-01c · <span class="exam-label"></span></p>
+      <p class="text-[10px] text-slate-300">버전 2026-12-01d · <span class="exam-label"></span></p>
     </div>
 
     <!-- ================= 시험 종료 화면 (문항은 보이지 않음) ================= -->
@@ -1194,7 +1194,19 @@
         min: gradeValue(a['s2-min-val'], extAtX(item).min)
       };
       // 2-2: '존재한다'를 고르고, 적은 극대·극소 x 중 정답이 1개 이상이면 정답
-      r.ext = { ok: a['s2-ext-exist'] === 'yes' && (r.maxX.matched + r.minX.matched) >= 1 };
+      // 2-2: 극대·극소 x 중 정답이 1개 이상이면 정답
+      //  · '존재한다'를 고르지 않았어도 x를 맞게 적었으면 정답 ('존재하지 않는다'를 고른 경우만 오답)
+      //  · 극대 칸·극소 칸에 서로 바꿔 적은 x는 정답으로 세지 않음
+      const hit = r.maxX.matched + r.minX.matched;
+      const ex = a['s2-ext-exist'];
+      const swapped = gradeXs(a['s2-maxx-list'], key.minXs, 'yes').matched + gradeXs(a['s2-minx-list'], key.maxXs, 'yes').matched;
+      const wrote = completeXs('', a['s2-maxx-list'] || []).length + completeXs('', a['s2-minx-list'] || []).length;
+      r.ext = { ok: ex !== 'no' && hit >= 1, hit };
+      r.ext.why = r.ext.ok ? (ex === 'yes' ? '' : "'존재한다'는 고르지 않았지만 x가 맞아 정답")
+        : ex === 'no' ? "'존재하지 않는다'를 고름"
+          : !wrote ? 'x를 적지 않음'
+            : swapped ? '극대·극소 칸을 바꿔 적음'
+              : `적은 x가 정답과 ±${GRADE_TOL}보다 차이 남`;
       return r;
     }
     // 2단계 자동채점 4문항: 2-1 부호(모든 칸) · 2-2 극대·극소 · 2-3 최댓값의 x · 2-3 최솟값의 x
@@ -3764,7 +3776,7 @@
         <table class="w-full text-left border-collapse mt-1">
           <tr class="border-b"><th class="py-1">문항</th><th>정답</th><th>학생 답</th><th>결과</th></tr>
           <tr class="border-b"><td class="py-1">2-1 f'(x) 부호 (⋯ 칸)</td><td>${(key.signTable?.signs || []).map(v => SIGN_TXT[v]).join(' ')}</td><td>${(item.answers?.['s2-sign']?.signs || []).map(v => v ? SIGN_TXT[v] : '?').join(' ') || '-'}</td><td>${mark(g.sign.ok)} <span class="text-slate-500">(${g.sign.total}칸 중 ${g.sign.matched}칸 · 모두 맞아야 정답)</span></td></tr>
-          <tr class="border-b"><td class="py-1">2-2 극대·극소 <span class="text-slate-500">(1개 이상 맞으면 정답)</span></td><td>극대 x: ${(key.maxXs || []).join(', ') || '(없음)'}<br>극소 x: ${(key.minXs || []).join(', ') || '(없음)'}</td><td>${esc(existTxt(item.answers?.['s2-ext-exist']))}<br>극대 ${esc(fmtXs(item.answers?.['s2-maxx-list']))}<br>극소 ${esc(fmtXs(item.answers?.['s2-minx-list']))}</td><td>${mark(g.ext.ok)} <span class="text-slate-500">(맞은 x ${g.maxX.matched + g.minX.matched}개)</span></td></tr>
+          <tr class="border-b"><td class="py-1">2-2 극대·극소 <span class="text-slate-500">(1개 이상 맞으면 정답)</span></td><td>극대 x: ${(key.maxXs || []).join(', ') || '(없음)'}<br>극소 x: ${(key.minXs || []).join(', ') || '(없음)'}</td><td>${esc(existTxt(item.answers?.['s2-ext-exist']))}<br>극대 ${esc(fmtXs(item.answers?.['s2-maxx-list']))}<br>극소 ${esc(fmtXs(item.answers?.['s2-minx-list']))}</td><td>${mark(g.ext.ok)} <span class="text-slate-500">(맞은 x ${g.ext.hit}개)</span>${g.ext.why ? `<br><span class="${g.ext.ok ? 'text-slate-500' : 'text-red-600 font-bold'}">${esc(g.ext.why)}</span>` : ''}</td></tr>
           <tr class="border-b"><td class="py-1">2-3 최댓값을 갖는 x</td><td>${extAtX(item).max} <span class="text-slate-500">(최댓값 ${key.maxVal})</span></td><td>${esc(item.answers?.['s2-max-val'] || '-')}</td><td>${mark(g.max.ok)}</td></tr>
           <tr><td class="py-1">2-3 최솟값을 갖는 x</td><td>${extAtX(item).min} <span class="text-slate-500">(최솟값 ${key.minVal})</span></td><td>${esc(item.answers?.['s2-min-val'] || '-')}</td><td>${mark(g.min.ok)}</td></tr>
         </table></div>`;
