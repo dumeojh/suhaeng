@@ -141,6 +141,13 @@
         font-size: 10pt;
       }
 
+      /* 표의 배경색(자동 채점표·머리글 칸)도 인쇄되게 */
+      #print-area,
+      #print-area * {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+
       .print-page {
         page-break-after: always;
         break-after: page;
@@ -254,7 +261,7 @@
         <span>시험 시작하기 (카운트다운 시작)</span>
       </button>
       <a href="../" class="block text-xs text-slate-400 hover:text-indigo-600 hover:underline">← 회차 선택 화면으로</a>
-      <p class="text-[10px] text-slate-300">버전 2026-12-01e · <span class="exam-label"></span></p>
+      <p class="text-[10px] text-slate-300">버전 2026-12-01f · <span class="exam-label"></span></p>
     </div>
 
     <!-- ================= 시험 종료 화면 (문항은 보이지 않음) ================= -->
@@ -3797,6 +3804,31 @@
         </table></div>`;
     }
 
+    // 출력용 자동 채점표 (화면의 자동 채점표와 같은 내용)
+    function autoGradePrintHTML(item) {
+      const key = item.answerKey, g = autoGrade(item);
+      if (!key || !g) return '<p style="font-size:8.8pt;margin:6px 0 0 0;color:#64748b;">자동 채점: 추세선을 작도하지 않아 채점할 수 없음</p>';
+      const a = item.answers || {};
+      const c = 'border:1px solid #cbd5e1;padding:3px 5px;vertical-align:top;';
+      const gray = t => `<span style="color:#64748b">${t}</span>`;
+      const res = (ok, extra) => `<b style="color:${ok ? '#059669' : '#dc2626'}">${ok ? '✔ 정답' : '✘ 오답'}</b>${extra ? ' ' + extra : ''}`;
+      const row = (q, ans, stu, r) => `<tr><td style="${c}">${q}</td><td style="${c}">${ans}</td><td style="${c}">${stu}</td><td style="${c}">${r}</td></tr>`;
+      return `<div style="border:1px solid #fcd34d;background:#fffbeb;padding:5px 7px;margin-top:6px;font-size:8.6pt;">
+          <p style="font-weight:bold;margin:0 0 3px 0;font-size:9pt;">📋 자동 채점 (학생 추세선 기준, 허용 오차 ±${GRADE_TOL}) — ${gradeSummary(item)}</p>
+          <table style="width:100%;border-collapse:collapse;">
+            <tr style="background:#fef3c7;"><th style="${c}text-align:left;width:26%">문항</th><th style="${c}text-align:left;width:22%">정답</th><th style="${c}text-align:left;width:22%">학생 답</th><th style="${c}text-align:left">결과</th></tr>
+            ${row("2-1 f'(x) 부호 (⋯ 칸)", (key.signTable?.signs || []).map(v => SIGN_TXT[v]).join(' '),
+        (a['s2-sign']?.signs || []).map(v => v ? SIGN_TXT[v] : '?').join(' ') || '-',
+        res(g.sign.ok, gray(`(${g.sign.total}칸 중 ${g.sign.matched}칸 · 모두 맞아야 정답)`)))}
+            ${row(`2-2 극대·극소 ${gray('(1개 이상 맞으면 정답)')}`,
+          `극대 x: ${(key.maxXs || []).join(', ') || '(없음)'}<br>극소 x: ${(key.minXs || []).join(', ') || '(없음)'}`,
+          `${esc(existTxt(a['s2-ext-exist']))}<br>극대 ${esc(fmtXs(a['s2-maxx-list']))}<br>극소 ${esc(fmtXs(a['s2-minx-list']))}`,
+          res(g.ext.ok, gray(`(맞은 x ${g.ext.hit}개)`)) + (g.ext.why ? `<br><span style="color:${g.ext.ok ? '#64748b' : '#dc2626'};font-weight:${g.ext.ok ? 'normal' : 'bold'}">${esc(g.ext.why)}</span>` : ''))}
+            ${row('2-3 최댓값을 갖는 x', `${extAtX(item).max} ${gray(`(최댓값 ${key.maxVal})`)}`, esc(a['s2-max-val'] || '-'), res(g.max.ok))}
+            ${row('2-3 최솟값을 갖는 x', `${extAtX(item).min} ${gray(`(최솟값 ${key.minVal})`)}`, esc(a['s2-min-val'] || '-'), res(g.min.ok))}
+          </table></div>`;
+    }
+
     // 답안 보기 창을 열면 그 학생 답안이 1분 이내 것이 아니어도 바로 최신으로 받아 다시 그림
     async function refreshOneAnswer(key) {
       const r = lightRows[key], c = answerCache[key];
@@ -3983,6 +4015,7 @@
             ${t ? `&nbsp; <span style="font-size:8.5pt;color:#475569;">R² = ${t.r2.toFixed(3)}</span>` : ''}
           </p>
           ${(() => { const kp = keyPoints(item.points || [], t); return kp ? `<p style="font-size:8.8pt;margin:0 0 6px 0;color:#334155;"><strong>주요 점 (정의역 ${r2d(kp.a)} ≤ x ≤ ${r2d(kp.b)}):</strong> ${kp.list.map(p => `${KP_LABEL[p.type]} (${r2d(p.x)}, ${r2d(p.y)})`).join(' · ')}</p><p style="font-size:9pt;font-weight:bold;margin:4px 0 0 0;">2-1. x, f'(x), f(x) 표 (⋯ 칸: 학생이 고른 부호, 괄호 안은 정답)</p>${derivTableHTML(item.points || [], t, a['s2-sign'])}` : ''; })()}
+          ${autoGradePrintHTML(item)}
         </div>
 
         <div class="print-page">
@@ -3995,7 +4028,6 @@
             <tr><th style="${TH}">극대·극소 판단 근거</th><td style="${TD}">${pre(a['s2-ext-reason'])}</td></tr>
             <tr><th style="${TH}">2-3. 최댓값·최솟값을 갖는 x</th><td style="${TD}">최댓값: x = ${esc(a['s2-max-val'] || '-')} &nbsp;/&nbsp; 최솟값: x = ${esc(a['s2-min-val'] || '-')}</td></tr>
           </table>
-          ${(() => { const g = autoGrade(item); return g ? `<p style="font-size:8.8pt;margin:4px 0 0 0;color:#92400e;"><strong>자동 채점:</strong> ${autoItems(g).filter(Boolean).length}/${AUTO_ITEMS} — 2-1 부호 ${g.sign.ok ? '○' : '×'} (${g.sign.matched}/${g.sign.total}칸) · 2-2 극대·극소 ${g.ext.ok ? '○' : '×'} · 최댓값의 x ${g.max.ok ? '○' : '×'} · 최솟값의 x ${g.min.ok ? '○' : '×'} &nbsp;(정답: 극대 x ${(item.answerKey.maxXs || []).join(', ') || '없음'} / 극소 x ${(item.answerKey.minXs || []).join(', ') || '없음'} / 최댓값 x = ${extAtX(item).max} / 최솟값 x = ${extAtX(item).min})</p>` : ''; })()}
 
           <h3 style="${H3}">3단계 | 현재 순간변화율 산출 및 미래 예측</h3>
           <p style="font-size:9pt;font-weight:bold;margin:8px 0 4px 0;">3-1. 증가·감소가 바뀌는 구간별 변화 양상과 실제 현상</p>
