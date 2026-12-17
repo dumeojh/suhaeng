@@ -33,6 +33,11 @@
 #seteuk-modal .sk-pri{background:#4f46e5;border-color:#4f46e5;color:#fff}
 #seteuk-modal .sk-pri:hover{background:#4338ca}
 #seteuk-modal .sk-ok{color:#047857}#seteuk-modal .sk-bad{color:#dc2626}
+#seteuk-class-modal .sk-btn{padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;border:1px solid #cbd5e1;background:#fff;color:#334155;cursor:pointer}
+#seteuk-class-modal .sk-btn:hover{background:#f1f5f9}
+#seteuk-class-modal .sk-pri{background:#4f46e5;border-color:#4f46e5;color:#fff}
+#seteuk-class-modal .sk-pri:hover{background:#4338ca}
+#seteuk-class-modal .sk-ok{color:#047857}#seteuk-class-modal .sk-bad{color:#dc2626}
 #seteuk-modal details>summary{cursor:pointer}
 .bg-violet-600{background-color:#7c3aed}.hover\\:bg-violet-700:hover{background-color:#6d28d9}`;
         (document.head || document.documentElement).appendChild(st);
@@ -215,7 +220,6 @@
         document.body.appendChild(el);
         const $ = s => el.querySelector(s);
         el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) close(); });
-        document.addEventListener('keydown', e => { if (e.key === 'Escape' && !el.classList.contains('hidden')) { e.stopPropagation(); close(); } }, true);
         el.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => {
             if (cur && cur.onNav && leaveOk()) cur.onNav(Number(b.dataset.nav));
         }));
@@ -332,6 +336,7 @@
             setSaved(sp.body ? `(저장됨 ${fmtAt(row.updated_at)}${where === 'local' ? ' · 이 브라우저에만 저장됨 — 수파베이스에서 add_seteuk.sql을 실행하세요' : ''})` : '(지웠습니다)', where === 'local');
             updateCount();
             if (cur.onSaved) cur.onSaved(sp.body);
+            if (classOpen()) refreshClass();
         } finally { btn.disabled = false; }
     }
 
@@ -379,5 +384,172 @@
     function close() { if (leaveOk()) { loadSeq++; ensureModal().classList.add('hidden'); } }
     const isOpen = () => { const el = document.getElementById('seteuk-modal'); return !!el && !el.classList.contains('hidden'); };
 
-    window.SeteukAI = { open, close, isOpen, leaveOk, neisBytes, buildPrompt, splitHakbun };
+    // ===================================================================
+    // 반 전체 세특 관리 (반별 작성 현황 · 열기 · 반 전체 복사 · CSV)
+    //  SeteukAI.openClass({ sb, examId, subject, students: [{ key, hakbun, cls, num, name, who }],
+    //                       classes: [반...], pickClass: 반(선택), onOpen: (key, keysInOrder) => {...} })
+    // ===================================================================
+    let cctx = null, cRows = {}, cClass = null, cFilter = 'all', cLocalOnly = false;
+    const classOpen = () => { const el = document.getElementById('seteuk-class-modal'); return !!el && !el.classList.contains('hidden'); };
+    const limitBytes = () => LENGTHS[lenMode].maxBytes || 1500;
+
+    function ensureClassModal() {
+        let el = document.getElementById('seteuk-class-modal');
+        if (el) return el;
+        el = document.createElement('div');
+        el.id = 'seteuk-class-modal';
+        el.className = 'hidden';
+        el.style.cssText = 'position:fixed;inset:0;z-index:94;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:12px';
+        el.innerHTML = `
+      <div style="background:#fff;border-radius:16px;box-shadow:0 25px 50px -12px rgba(0,0,0,.35);width:100%;max-width:64rem;max-height:94vh;display:flex;flex-direction:column">
+        <div class="border-b flex flex-wrap items-center gap-2" style="padding:12px 20px">
+          <h3 class="font-bold text-slate-800"><i class="fa-solid fa-table-list text-indigo-600 mr-1"></i>세특 반별 관리 <span data-c-title class="text-sm font-normal text-slate-500"></span></h3>
+          <span style="flex:1"></span>
+          <button type="button" data-c-reload class="sk-btn" title="새로고침"><i class="fa-solid fa-rotate"></i> 새로고침</button>
+          <button type="button" data-c-close class="sk-btn" title="닫기"><i class="fa-solid fa-xmark"></i> 닫기</button>
+        </div>
+        <div class="space-y-3 text-xs" style="overflow-y:auto;padding:16px 20px">
+          <div data-c-tabs class="flex flex-wrap items-center gap-1.5"></div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span data-c-sum class="font-bold text-slate-700"></span>
+            <span style="flex:1"></span>
+            <select data-c-filter class="p-1.5 border rounded text-xs bg-white font-semibold">
+              <option value="all">모든 학생</option><option value="todo">미작성만</option><option value="done">작성함만</option><option value="over">분량 초과만</option></select>
+            <button type="button" data-c-copy class="sk-btn" title="이 반에서 저장한 세특을 학번 순서대로 한꺼번에 복사"><i class="fa-regular fa-copy mr-1"></i>이 반 세특 전체 복사</button>
+            <button type="button" data-c-csv class="sk-btn sk-pri"><i class="fa-solid fa-file-excel mr-1"></i>이 반 CSV 내려받기</button>
+          </div>
+          <p data-c-msg class="font-bold"></p>
+          <div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px">
+            <table class="w-full text-left" style="border-collapse:collapse">
+              <thead><tr style="background:#f1f5f9" class="text-slate-600">
+                <th style="padding:6px 8px">번호</th><th style="padding:6px 8px">학번</th><th style="padding:6px 8px">이름</th>
+                <th style="padding:6px 8px">세특</th><th style="padding:6px 8px">분량</th><th style="padding:6px 8px">저장</th><th style="padding:6px 8px"></th></tr></thead>
+              <tbody data-c-body></tbody></table></div>
+          <p class="text-slate-500">[열기]를 누르면 그 학생의 세특 AI 창이 열리고, 창의 ◀ ▶는 이 반 순서대로 움직입니다. 저장하면 이 표에 바로 반영됩니다.</p>
+        </div>
+      </div>`;
+        document.body.appendChild(el);
+        el.addEventListener('click', e => {
+            if (e.target === el || e.target.closest('[data-c-close]')) return closeClass();
+            if (e.target.closest('[data-c-reload]')) return refreshClass();
+            const tab = e.target.closest('[data-c-cls]');
+            if (tab) { cClass = Number(tab.dataset.cCls); return renderClass(); }
+            const op = e.target.closest('[data-c-open]');
+            if (op && cctx.onOpen) return cctx.onOpen(op.dataset.cOpen, classStudents().map(s => s.key));
+            if (e.target.closest('[data-c-copy]')) return copyClass();
+            if (e.target.closest('[data-c-csv]')) return csvClass();
+        });
+        el.querySelector('[data-c-filter]').addEventListener('change', e => { cFilter = e.target.value; renderClass(); });
+        return el;
+    }
+
+    const classStudents = () => (cctx.students || []).filter(s => Number(s.cls) === cClass)
+        .sort((a, b) => Number(a.num) - Number(b.num));
+    function rowOf(s) {
+        const r = cRows[s.key];
+        if (!r || !r.body) return null;
+        const b = neisBytes(r.body);
+        return { ...r, bytes: b, chars: charCount(r.body), over: b > limitBytes(), mismatch: !!(r.hakbun && String(r.hakbun) !== String(s.hakbun)) };
+    }
+
+    async function refreshClass() {
+        if (!cctx) return;
+        const el = ensureClassModal(), msgEl = el.querySelector('[data-c-msg]');
+        msgEl.className = 'font-bold text-slate-400'; msgEl.innerText = '불러오는 중...';
+        const next = {};
+        cLocalOnly = false;
+        if (cctx.sb) {
+            const { data, error } = await cctx.sb.from(TABLE).select('student_key, hakbun, body, updated_at, updated_by').eq('exam_id', cctx.examId);
+            if (!error) (data || []).forEach(r => next[r.student_key] = r);
+            else if (tableMissing(error)) cLocalOnly = true;
+            else { msgEl.className = 'font-bold sk-bad'; msgEl.innerText = '세특을 불러오지 못했습니다: ' + error.message; return; }
+        } else cLocalOnly = true;
+        // 서버에 없으면 이 브라우저에 임시 저장된 것
+        (cctx.students || []).forEach(s => {
+            if (next[s.key]) return;
+            try { const r = JSON.parse(localStorage.getItem(localKey({ examId: cctx.examId, studentKey: s.key })) || 'null'); if (r && r.body) next[s.key] = { ...r, local: true }; } catch (e) { }
+        });
+        cRows = next;
+        msgEl.className = 'font-bold sk-bad';
+        msgEl.innerText = cLocalOnly ? '수파베이스에서 add_seteuk.sql을 아직 실행하지 않아, 이 브라우저에 저장한 세특만 보입니다.' : '';
+        renderClass();
+    }
+
+    function renderClass() {
+        const el = ensureClassModal();
+        const classes = (cctx.classes || []).slice().sort((a, b) => a - b);
+        if (!classes.includes(cClass)) cClass = classes[0] ?? null;
+        const cnt = c => {
+            const list = (cctx.students || []).filter(s => Number(s.cls) === c);
+            return `${list.filter(s => rowOf(s)).length}/${list.length}`;
+        };
+        el.querySelector('[data-c-tabs]').innerHTML = classes.map(c => `<button type="button" data-c-cls="${c}" class="sk-btn ${c === cClass ? 'sk-pri' : ''}">${c}반 <span style="font-weight:400">${cnt(c)}</span></button>`).join('')
+            || '<span class="text-slate-400">관리할 반이 없습니다.</span>';
+        el.querySelector('[data-c-title]').innerText = cClass ? `— ${cClass}반 · 분량 기준 ${limitBytes().toLocaleString()}바이트` : '';
+        el.querySelector('[data-c-filter]').value = cFilter;
+        const all = cClass ? classStudents() : [];
+        const rows = all.map(s => ({ s, r: rowOf(s) }));
+        const done = rows.filter(x => x.r).length, over = rows.filter(x => x.r && x.r.over).length;
+        el.querySelector('[data-c-sum]').innerHTML = cClass
+            ? `${cClass}반 ${all.length}명 중 <span class="sk-ok">작성 ${done}명</span> · <span class="${all.length - done ? 'sk-bad' : 'sk-ok'}">미작성 ${all.length - done}명</span>${over ? ` · <span class="sk-bad">분량 초과 ${over}명</span>` : ''}`
+            : '';
+        const shown = rows.filter(x => cFilter === 'all' || (cFilter === 'todo' && !x.r) || (cFilter === 'done' && x.r) || (cFilter === 'over' && x.r && x.r.over));
+        const td = 'padding:6px 8px;border-top:1px solid #f1f5f9;vertical-align:top';
+        el.querySelector('[data-c-body]').innerHTML = shown.length ? shown.map(({ s, r }) => `<tr style="${r ? '' : 'background:#fff7ed'}">
+        <td style="${td}" class="font-bold">${esc(s.num)}</td>
+        <td style="${td}" class="font-mono">${esc(s.hakbun)}</td>
+        <td style="${td}" class="font-semibold text-slate-800" nowrap>${esc(s.name)}</td>
+        <td style="${td};max-width:28rem" class="text-slate-600">${r ? `<span title="${esc(r.body)}">${esc(r.body.length > 70 ? r.body.slice(0, 70) + '…' : r.body)}</span>${r.mismatch ? ` <b class="sk-bad">⚠ 학번 ${esc(r.hakbun)}로 저장됨</b>` : ''}` : '<b class="sk-bad">미작성</b>'}</td>
+        <td style="${td}" nowrap class="${r && r.over ? 'sk-bad font-bold' : 'text-slate-600'}">${r ? `${r.bytes.toLocaleString()}B · ${r.chars}자${r.over ? ' 초과' : ''}` : ''}</td>
+        <td style="${td}" nowrap class="text-slate-500">${r ? esc(fmtAt(r.updated_at)) + (r.local ? ' <b class="sk-bad">이 브라우저만</b>' : r.updated_by ? ' · ' + esc(String(r.updated_by).split('@')[0]) : '') : ''}</td>
+        <td style="${td}" nowrap><button type="button" data-c-open="${esc(s.key)}" class="sk-btn ${r ? '' : 'sk-pri'}">${r ? '열기' : '작성하기'}</button></td></tr>`).join('')
+            : `<tr><td colspan="7" style="padding:16px;text-align:center" class="text-slate-400">${cClass ? '해당하는 학생이 없습니다.' : ''}</td></tr>`;
+    }
+
+    async function copyClass() {
+        const list = classStudents().map(s => ({ s, r: rowOf(s) })).filter(x => x.r);
+        if (!list.length) { alert('이 반에 저장한 세특이 없습니다.'); return; }
+        const text = list.map(({ s, r }) => `${s.hakbun} ${s.name}\n${r.body}`).join('\n\n');
+        const ok = await copyText(null, text);
+        const m = ensureClassModal().querySelector('[data-c-msg]');
+        m.className = 'font-bold ' + (ok ? 'sk-ok' : 'sk-bad');
+        m.innerText = ok ? `${cClass}반 ${list.length}명의 세특을 학번 순서대로 복사했습니다. (학생마다 '학번 이름' 줄 다음에 세특)` : '자동 복사가 막혔습니다. [CSV 내려받기]를 이용하세요.';
+    }
+
+    function csvClass() {
+        const all = classStudents();
+        if (!all.length) { alert('이 반에 학생이 없습니다.'); return; }
+        const cell = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+        const lines = [['학번', '반', '번호', '이름', '세특', '바이트', '글자수', '저장 시각'].join(',')];
+        all.forEach(s => { const r = rowOf(s); lines.push([s.hakbun, s.cls, s.num, s.name, r ? r.body : '', r ? r.bytes : '', r ? r.chars : '', r ? fmtAt(r.updated_at) : ''].map(cell).join(',')); });
+        const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `세특_${cctx.subject || ''}_${cctx.examId}회차_${cClass}반_${new Date().toLocaleDateString('sv-SE')}.csv`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+
+    function openClass(opts) {
+        cctx = opts;
+        const classes = opts.classes || [];
+        if (opts.pickClass && classes.includes(Number(opts.pickClass))) cClass = Number(opts.pickClass);
+        else if (!classes.includes(cClass)) cClass = classes.slice().sort((a, b) => a - b)[0] ?? null;
+        const el = ensureClassModal();
+        el.classList.remove('hidden');
+        cRows = {};
+        renderClass();
+        refreshClass();
+    }
+    function closeClass() { ensureClassModal().classList.add('hidden'); }
+
+    // Esc: 위에 떠 있는 창부터 닫음 (학생별 세특 창 → 반별 관리 창)
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        if (isOpen()) { e.stopImmediatePropagation(); e.stopPropagation(); close(); }
+        else if (classOpen()) { e.stopImmediatePropagation(); e.stopPropagation(); closeClass(); }
+    }, true);
+
+    const anyOpen = () => isOpen() || classOpen();
+    window.SeteukAI = { open, close, isOpen, anyOpen, leaveOk, neisBytes, buildPrompt, splitHakbun, openClass, closeClass, refreshClass };
 })();

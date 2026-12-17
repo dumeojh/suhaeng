@@ -748,6 +748,10 @@
             <input id="teacher-search" type="search" placeholder="이름·번호 검색"
               oninput="teacherSearch = this.value.trim(); renderTeacherDashboard();"
               class="px-2.5 py-1.5 border rounded-lg text-xs w-36 focus:ring-2 focus:ring-indigo-500">
+            <button onclick="openSeteukClass()"
+              class="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold rounded-lg"
+              title="반별로 세특을 작성한 학생·안 한 학생을 한눈에 보고, 학생을 골라 바로 작성합니다">
+              <i class="fa-solid fa-table-list mr-1"></i>세특 반별 관리</button>
             <button onclick="exportCSV()"
               class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg"
               title="현재 목록의 자동채점 결과와 점수 입력 칸을 엑셀에서 열 수 있는 CSV로 저장">
@@ -4311,7 +4315,7 @@
     }
     document.addEventListener('keydown', e => {
       if (document.getElementById('detail-modal').classList.contains('hidden')) return;
-      if (window.SeteukAI && SeteukAI.isOpen()) return;   // 세특 AI 창이 위에 떠 있을 때는 학생 이동·창 닫기 안 함
+      if (window.SeteukAI && (SeteukAI.anyOpen ? SeteukAI.anyOpen() : SeteukAI.isOpen())) return;   // 세특 AI 창이 위에 떠 있을 때는 학생 이동·창 닫기 안 함
       // 채점 칸(점수 상자·피드백·메모)에서 누른 화살표·Esc는 글 편집용이므로 학생 이동·창 닫기로 쓰지 않음
       const tg = e.target;
       if (tg && ['TEXTAREA', 'SELECT', 'INPUT'].includes(tg.tagName)) return;
@@ -4349,7 +4353,8 @@
       };
     }
 
-    function openSeteuk() {
+    // navKeys: 반별 관리에서 열었을 때 ◀ ▶가 움직일 학생 순서 (없으면 지금 목록 순서)
+    function openSeteuk(navKeys) {
       if (!window.SeteukAI) { alert('seteuk-ai.js 파일을 찾지 못했습니다. calculus 폴더에 올렸는지 확인하세요.'); return; }
       const key = inspectStudentKey, item = teacherRows[key];
       if (!item) return;
@@ -4368,7 +4373,17 @@
         exam: EXAM_ID,              // seteuk-ai.js의 회차별 문구(TEMPLATES)를 고르는 번호
         data: seteukData(key),
         warn: warns.join(' '),
-        onNav: step => { if (!SeteukAI.isOpen()) return; const before = inspectStudentKey; moveDetail(step); if (inspectStudentKey !== before) openSeteuk(); },
+        onNav: step => {
+          if (!SeteukAI.isOpen()) return;
+          const before = inspectStudentKey;
+          if (Array.isArray(navKeys)) {
+            const i = navKeys.indexOf(before), k = navKeys[Math.min(navKeys.length - 1, Math.max(0, i + step))];
+            if (k && k !== before && leaveGradeOk()) seteukOpenKey(k, navKeys);
+            return;
+          }
+          moveDetail(step);
+          if (inspectStudentKey !== before) openSeteuk();
+        },
         toMemo: txt => {
           const el = document.querySelector('#grade-panel [data-gf="memo"]');
           if (!el || el.disabled) { alert('이 학생은 세특 메모를 고칠 수 없습니다. (확정됐거나 담당 반이 아님)'); return false; }
@@ -4377,6 +4392,32 @@
           gradeDirty = true;
           return true;
         }
+      });
+    }
+
+    // 학생 한 명의 상세 화면 + 세특 AI 창을 엶 (최신 답안을 받은 뒤)
+    async function seteukOpenKey(key, navKeys) {
+      if (!teacherRows[key]) return;
+      openDetailModal(key);
+      try { await refreshOneAnswer(key); } catch (e) { }
+      if (inspectStudentKey === key) openSeteuk(navKeys);
+    }
+
+    // 세특 반별 관리: 담당 반 학생 전체의 세특 작성 현황 (seteuk-ai.js)
+    function openSeteukClass() {
+      if (!window.SeteukAI || !SeteukAI.openClass) { alert('seteuk-ai.js 파일을 찾지 못했습니다. calculus 폴더에 올렸는지 확인하세요.'); return; }
+      const p2 = v => String(Number(v) || 0).padStart(2, '0');
+      const students = Object.keys(teacherRows).map(key => {
+        const si = teacherRows[key].studentInfo || {};
+        return { key, cls: Number(si.class) || 0, num: Number(si.num) || 0, name: si.name || '', who: studentLabel(si),
+          hakbun: `${Number(si.grade) || 0}${p2(si.class)}${p2(si.num)}`, left: isLeft(si) };
+      }).filter(s => !s.left && s.cls && (IS_ADMIN || CLASS_LIST.includes(s.cls)));
+      const classes = [...new Set(students.map(s => s.cls))].sort((a, b) => a - b);
+      const f = filterClasses();
+      SeteukAI.openClass({
+        sb, examId: EXAM_ID, subject: '미적분Ⅰ', students, classes,
+        pickClass: f && f.length === 1 ? f[0] : null,
+        onOpen: (key, keys) => { if (leaveGradeOk()) seteukOpenKey(key, keys); }
       });
     }
 
