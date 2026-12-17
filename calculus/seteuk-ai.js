@@ -19,6 +19,13 @@
  *          onNav: step => { ... }               // 이전(-1)/다음(1) 학생 (선택)
  *        })
  * ===================================================================== */
+
+/* ★★★ 기본 설정 — 자주 바꾸는 값은 여기서 고치세요 ★★★ */
+window.SETEUK_SETTINGS = Object.assign({
+    bytes: 700,        // 세특 분량 기본값 (바이트). 나이스 과목별 세특 최대 한도는 1500
+    fillRate: 0.9      // 이 비율 이상은 채우도록 요청 (0.9 → 700바이트면 630바이트 이상)
+}, window.SETEUK_SETTINGS || {});
+
 (function () {
     (function () {
         if (document.getElementById('calc-extra-css-seteuk-ai')) return;
@@ -58,20 +65,20 @@
     }
     const charCount = text => [...String(text ?? '').replace(/\r\n/g, '\n')].length;
 
-    // 분량 선택 (이 브라우저에 기억)
-    const LEN_KEY = 'calc_seteuk_len';
-    const LENGTHS = {
-        b700: {
-            label: '700바이트 이내 (한글 약 210~230자)', maxBytes: 700,
-            rule: '700바이트를 넘지 않게 작성 (한글 1자=3바이트, 영문·숫자·공백=1바이트로 계산하며, 한글 기준 약 210~230자). 630바이트 이상이 되도록 분량을 충분히 활용.'
-        },
-        neis: {
-            label: '1,500바이트 이내 (나이스 과목별 세특 최대 한도, 한글 약 450~490자)', maxBytes: 1500,
-            rule: '나이스 입력 한도인 1,500바이트를 넘지 않게 작성 (한글 1자=3바이트, 영문·숫자·공백=1바이트로 계산하며, 한글 기준 약 450~490자). 1,350바이트 이상이 되도록 한도를 충분히 활용.'
-        }
-    };
-    let lenMode = 'b700';
-    try { const v = localStorage.getItem(LEN_KEY); if (LENGTHS[v]) lenMode = v; } catch (e) { }
+    // ===== 분량 (바이트) =====
+    // 기본값은 맨 위 SETEUK_SETTINGS.bytes. 화면의 [분량] 칸에서 바꾸면 이 브라우저에 기억됨 ([기본값] 버튼으로 되돌림)
+    const LEN_KEY = 'calc_seteuk_bytes';
+    const NEIS_MAX = 1500;
+    const defaultBytes = () => clampBytes(window.SETEUK_SETTINGS.bytes);
+    function clampBytes(v) { const n = Math.round(Number(v)); return n >= 100 ? Math.min(n, NEIS_MAX) : 700; }
+    let targetBytes = defaultBytes();
+    try { const v = localStorage.getItem(LEN_KEY); if (v) targetBytes = clampBytes(v); } catch (e) { }
+    // 한글 위주 글의 대략적인 글자 수 범위 (공백 포함)
+    const charRange = b => [Math.floor(b / 3.33 / 10) * 10, Math.round(b / 3.05 / 10) * 10];
+    function lengthRule() {
+        const b = targetBytes, [lo, hi] = charRange(b), min = Math.round(b * (Number(window.SETEUK_SETTINGS.fillRate) || 0.9) / 10) * 10;
+        return `${b.toLocaleString()}바이트를 넘지 않게 작성 (한글 1자=3바이트, 영문·숫자·공백=1바이트로 계산하며, 한글 기준 약 ${lo}~${hi}자). ${min.toLocaleString()}바이트 이상이 되도록 분량을 충분히 활용.`;
+    }
 
     // ===== 회차별 요청문 문구 =====
     // ★ 요청문의 활동 설명·항목 이름을 고칠 때는 여기만 고치면 됩니다. (index.html은 학생 자료만 넘겨 줌)
@@ -121,7 +128,6 @@
 
     // ===== 요청문 =====
     function buildPrompt(o) {
-        const L = LENGTHS[lenMode];
         const T = TEMPLATES[o.exam] || {};
         const activity = o.activity || T.activity || '(활동 설명 없음 — seteuk-ai.js의 TEMPLATES에 이 회차를 추가하세요)';
         const facts = o.facts || (T.facts && o.data ? T.facts(o.data) : '(학생 자료 없음)');
@@ -131,7 +137,7 @@
             `당신은 고등학교 수학 교사입니다. 아래 [수행평가 결과]만을 근거로, 학교생활기록부 '과목별 세부능력 및 특기사항'(세특)의 ${o.subject} 과목 기록을 작성해 주세요.`,
             '',
             '[분량]',
-            `- ${L.rule}`,
+            `- ${lengthRule()}`,
             '- 줄바꿈 없이 한 문단으로 작성.',
             '',
             '[학교생활기록부(나이스) 기재 원칙 — 반드시 지킬 것]',
@@ -175,13 +181,15 @@
         </div>
         <div class="space-y-3 text-xs" style="overflow-y:auto;padding:16px 20px">
           <div class="p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 leading-relaxed">
-            <b>① 분량 고르기 → ② [요청문 복사] → ③ AI에 붙여 넣기 → ④ 받은 글을 아래 칸에 붙여 넣고 바이트 확인 → ⑤ [저장]</b><br>
+            <b>① 분량 확인 → ② [요청문 복사] → ③ AI에 붙여 넣기 → ④ 받은 글을 아래 칸에 붙여 넣고 바이트 확인 → ⑤ [저장]</b><br>
             요청문 맨 앞과 AI 답의 첫 줄에 <b>학번</b>이 들어가며, 다른 학생의 학번이 적힌 글은 저장되지 않습니다. 이름은 넣지 않습니다. 다만 학생이 답안에 직접 쓴 내용은 그대로 들어가니 개인정보가 없는지 한 번 보세요.
             AI가 쓴 글은 <b>초안</b>입니다. 사실과 다른 내용이 없는지 확인하고 선생님의 관찰을 더해 고친 뒤 나이스에 입력하세요.
           </div>
-          <label class="flex flex-wrap items-center gap-2"><span class="font-bold text-slate-700">분량</span>
-            <select data-len class="p-1.5 border rounded text-xs bg-white font-semibold">
-              ${Object.entries(LENGTHS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select></label>
+          <div class="flex flex-wrap items-center gap-2"><span class="font-bold text-slate-700">분량</span>
+            <input data-len type="number" min="100" max="1500" step="10" class="p-1.5 border rounded text-xs bg-white font-bold" style="width:6rem;text-align:right"> 바이트 이내
+            <span data-len-hint class="text-slate-500"></span>
+            <button type="button" data-len-reset class="sk-btn">기본값</button>
+            <span class="text-slate-400">(나이스 최대 1,500바이트 · 바꾼 값은 이 브라우저에 기억)</span></div>
           <p data-warn class="hidden p-2 rounded border border-red-200 bg-red-50 text-red-700 font-semibold"></p>
           <div>
             <div class="flex items-center justify-between mb-1">
@@ -206,7 +214,7 @@
           <details class="p-3 rounded-lg border border-slate-200 bg-slate-50">
             <summary class="font-bold text-slate-700">나이스 세특 기재 기준 요약</summary>
             <ul style="list-style:disc;padding-left:1.2rem;margin-top:6px" class="space-y-1 text-slate-600 leading-relaxed">
-              <li>이 화면의 기본 분량은 <b>700바이트</b>(한글 약 210~230자)입니다. 바이트는 첫 줄 학번을 빼고 셉니다.</li>
+              <li>이 화면의 분량 기본값은 seteuk-ai.js 맨 위 <b>SETEUK_SETTINGS.bytes</b>에서 정합니다. 바이트는 첫 줄 학번을 빼고 셉니다.</li>
               <li><b>입력 한도는 바이트 기준</b>: 과목별 세특은 과목당 <b>500자(1,500바이트)</b>. 한글 1자=3바이트, 영문·숫자·공백=1바이트라서 한글 위주 글은 실제로 약 450~490자까지 들어갑니다. (줄바꿈은 1~2바이트로 계산되므로 줄바꿈 없이 쓰는 것이 안전)</li>
               <li>공통과목은 1·2학기를 합쳐 500자입니다. 미적분Ⅰ처럼 학기 단위 과목은 학기마다 따로 입력합니다.</li>
               <li>교사가 수업·평가에서 <b>직접 관찰한 사실</b>을 근거로, 학생의 참여·노력·성취 수준과 특성을 구체적으로 씁니다.</li>
@@ -224,12 +232,16 @@
             if (cur && cur.onNav && leaveOk()) cur.onNav(Number(b.dataset.nav));
         }));
         $('[data-save]').addEventListener('click', save);
-        $('[data-len]').addEventListener('change', e => {
-            lenMode = LENGTHS[e.target.value] ? e.target.value : 'neis';
-            try { localStorage.setItem(LEN_KEY, lenMode); } catch (err) { }
+        const setBytes = (v, remember) => {
+            targetBytes = clampBytes(v);
+            try { remember ? localStorage.setItem(LEN_KEY, String(targetBytes)) : localStorage.removeItem(LEN_KEY); } catch (err) { }
+            showBytes();
             if (cur) $('[data-prompt]').value = buildPrompt(cur);
             updateCount();
-        });
+            if (classOpen()) renderClass();
+        };
+        $('[data-len]').addEventListener('change', e => setBytes(e.target.value, true));
+        $('[data-len-reset]').addEventListener('click', () => setBytes(defaultBytes(), false));
         $('[data-copy]').addEventListener('click', async () => {
             const ok = await copyText($('[data-prompt]'));
             const m = $('[data-copy-msg]');
@@ -353,16 +365,16 @@
         const el = ensureModal(), sp = splitHakbun(el.querySelector('[data-result]').value), txt = sp.body, out = el.querySelector('[data-count]');
         if (!txt) { out.innerText = ''; return; }
         if (sp.hakbun && cur && sp.hakbun !== String(cur.hakbun)) { out.className = 'font-bold sk-bad'; out.innerText = `⚠ 학번이 다름 (글: ${sp.hakbun} / 지금 학생: ${cur.hakbun})`; return; }
-        const b = neisBytes(txt), n = charCount(txt), L = LENGTHS[lenMode];
-        const neisOver = b > 1500;
-        let state = '';
-        if (L.maxBytes) state = b > L.maxBytes ? ` · ${(b - L.maxBytes).toLocaleString()}바이트 초과` : ' · 한도 이내';
-        else if (L.minChars) state = n < L.minChars ? ` · ${L.minChars - n}자 부족` : n > L.maxChars ? ` · ${n - L.maxChars}자 많음` : ' · 분량 맞음';
-        const bad = (L.maxBytes && b > L.maxBytes) || (L.minChars && (n < L.minChars || n > L.maxChars));
-        state += ' (학번 줄 제외)';
+        const b = neisBytes(txt), n = charCount(txt), bad = b > targetBytes;
         out.className = 'font-bold ' + (bad ? 'sk-bad' : 'sk-ok');
-        out.innerText = `${n.toLocaleString()}자 · ${b.toLocaleString()}바이트${state}` + (neisOver && !L.maxBytes ? ' (나이스 1,500바이트 초과)' : '') +
+        out.innerText = `${n.toLocaleString()}자 · ${b.toLocaleString()}바이트` +
+            (bad ? ` · ${(b - targetBytes).toLocaleString()}바이트 초과` : ' · 한도 이내') + ` (기준 ${targetBytes.toLocaleString()}바이트, 학번 줄 제외)` +
             (/\n/.test(txt) ? ' · 줄바꿈 있음' : '');
+    }
+    function showBytes() {
+        const el = ensureModal(), [lo, hi] = charRange(targetBytes);
+        el.querySelector('[data-len]').value = targetBytes;
+        el.querySelector('[data-len-hint]').innerText = `(한글 약 ${lo}~${hi}자)` + (targetBytes !== defaultBytes() ? ` · 기본값 ${defaultBytes().toLocaleString()}` : '');
     }
 
     // opts는 맨 위 설명 참고
@@ -370,7 +382,7 @@
         cur = opts;
         const el = ensureModal();
         el.querySelector('[data-who]').innerText = (opts.hakbun ? `— 학번 ${opts.hakbun}` : '') + (opts.who ? ` · ${opts.who}` : '');
-        el.querySelector('[data-len]').value = lenMode;
+        showBytes();
         el.querySelector('[data-prompt]').value = buildPrompt(opts);
         el.querySelector('[data-copy-msg]').innerText = '';
         el.querySelector('[data-tomemo]').style.display = opts.toMemo ? '' : 'none';
@@ -391,7 +403,7 @@
     // ===================================================================
     let cctx = null, cRows = {}, cClass = null, cFilter = 'all', cLocalOnly = false;
     const classOpen = () => { const el = document.getElementById('seteuk-class-modal'); return !!el && !el.classList.contains('hidden'); };
-    const limitBytes = () => LENGTHS[lenMode].maxBytes || 1500;
+    const limitBytes = () => targetBytes;
 
     function ensureClassModal() {
         let el = document.getElementById('seteuk-class-modal');
