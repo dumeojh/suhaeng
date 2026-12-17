@@ -2,12 +2,16 @@
  * seteuk-ai.js — 학생별 세특(과목별 세부능력 및 특기사항) AI 요청문 만들기 (회차 교사 화면 공용)
  *
  *  · 학생 답안·채점·세특 메모로 'AI에게 보낼 요청문'을 만들어 복사합니다.
- *  · 요청문에는 학생 이름·학번을 넣지 않습니다. (외부 AI에 개인정보를 보내지 않게)
- *  · AI가 써 준 글을 붙여 넣으면 나이스 기준 바이트·글자 수를 세어 줍니다.
- *  · 수파베이스 설정이 따로 필요 없습니다. (서버에 아무것도 저장하지 않음)
+ *  · 요청문 맨 앞에 학번을 적고, AI도 답 첫 줄에 학번을 쓰게 함 → 다른 학생 글과 바뀌지 않게
+ *    (이름은 넣지 않음)
+ *  · AI가 써 준 글을 붙여 넣으면 나이스 기준 바이트·글자 수를 세고, [저장]하면 수파베이스에 보관
+ *  · 저장하려면 수파베이스에서 add_seteuk.sql을 먼저 한 번 실행해야 합니다.
+ *    (실행 전에는 이 브라우저에만 임시 저장)
  *
  *  사용: SeteukAI.open({
  *          who: '2학년 3반 15번 홍길동',        // 화면에만 보임 (요청문에는 안 들어감)
+ *          hakbun: '20315',                       // 요청문 맨 앞 · AI 답 첫 줄
+ *          sb, examId, studentKey,                // 저장용
  *          subject: '미적분Ⅰ',
  *          activity: '활동 설명 (여러 줄)',
  *          facts: '이 학생의 수행 결과 (여러 줄)',
@@ -52,26 +56,24 @@
     // 분량 선택 (이 브라우저에 기억)
     const LEN_KEY = 'calc_seteuk_len';
     const LENGTHS = {
+        b700: {
+            label: '700바이트 이내 (한글 약 210~230자)', maxBytes: 700,
+            rule: '700바이트를 넘지 않게 작성 (한글 1자=3바이트, 영문·숫자·공백=1바이트로 계산하며, 한글 기준 약 210~230자). 630바이트 이상이 되도록 분량을 충분히 활용.'
+        },
         neis: {
-            label: '나이스 입력 한도 1,500바이트 이내 (한글 약 450~490자)', maxBytes: 1500,
+            label: '1,500바이트 이내 (나이스 과목별 세특 최대 한도, 한글 약 450~490자)', maxBytes: 1500,
             rule: '나이스 입력 한도인 1,500바이트를 넘지 않게 작성 (한글 1자=3바이트, 영문·숫자·공백=1바이트로 계산하며, 한글 기준 약 450~490자). 1,350바이트 이상이 되도록 한도를 충분히 활용.'
-        },
-        '600-700': {
-            label: '600~700자 (나이스 한도 1,500바이트를 넘음 — 나중에 줄여야 함)', minChars: 600, maxChars: 700,
-            rule: '공백 포함 600~700자 분량으로 작성.'
-        },
-        short: {
-            label: '1,000바이트 이내 (한글 약 300~330자, 다른 활동과 합칠 때)', maxBytes: 1000,
-            rule: '1,000바이트 이내로 작성 (한글 1자=3바이트, 영문·숫자·공백=1바이트, 한글 기준 약 300~330자). 같은 과목의 다른 활동 기록과 합쳐 쓸 예정임.'
         }
     };
-    let lenMode = 'neis';
+    let lenMode = 'b700';
     try { const v = localStorage.getItem(LEN_KEY); if (LENGTHS[v]) lenMode = v; } catch (e) { }
 
     // ===== 요청문 =====
     function buildPrompt(o) {
         const L = LENGTHS[lenMode];
         return [
+            `[학번 ${o.hakbun || '?'}]`,
+            '',
             `당신은 고등학교 수학 교사입니다. 아래 [수행평가 결과]만을 근거로, 학교생활기록부 '과목별 세부능력 및 특기사항'(세특)의 ${o.subject} 과목 기록을 작성해 주세요.`,
             '',
             '[분량]',
@@ -95,7 +97,7 @@
             o.facts,
             '',
             '[출력]',
-            '세특 문단만 출력하세요. 제목, 설명, 글자 수 표시는 붙이지 마세요.'
+            `첫 줄에 [학번 ${o.hakbun || '?'}]를 그대로 쓰고, 다음 줄부터 세특 문단만 출력하세요. 그 밖의 제목, 설명, 글자 수 표시는 붙이지 마세요.`
         ].join('\n');
     }
 
@@ -118,8 +120,8 @@
         </div>
         <div class="space-y-3 text-xs" style="overflow-y:auto;padding:16px 20px">
           <div class="p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 leading-relaxed">
-            <b>① 분량 고르기 → ② [요청문 복사] → ③ AI에 붙여 넣기 → ④ 받은 글을 아래 칸에 붙여 넣어 바이트 확인</b><br>
-            요청문에는 학생 이름·학번이 들어가지 않습니다. 다만 학생이 답안에 직접 쓴 내용은 그대로 들어가니 개인정보가 없는지 한 번 보세요.
+            <b>① 분량 고르기 → ② [요청문 복사] → ③ AI에 붙여 넣기 → ④ 받은 글을 아래 칸에 붙여 넣고 바이트 확인 → ⑤ [저장]</b><br>
+            요청문 맨 앞과 AI 답의 첫 줄에 <b>학번</b>이 들어가며, 다른 학생의 학번이 적힌 글은 저장되지 않습니다. 이름은 넣지 않습니다. 다만 학생이 답안에 직접 쓴 내용은 그대로 들어가니 개인정보가 없는지 한 번 보세요.
             AI가 쓴 글은 <b>초안</b>입니다. 사실과 다른 내용이 없는지 확인하고 선생님의 관찰을 더해 고친 뒤 나이스에 입력하세요.
           </div>
           <label class="flex flex-wrap items-center gap-2"><span class="font-bold text-slate-700">분량</span>
@@ -136,18 +138,20 @@
           </div>
           <div>
             <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <span class="font-bold text-slate-700">AI가 써 준 세특 붙여 넣기 → 나이스 바이트 확인 <span class="font-normal text-slate-400">(이 화면에만 남고 저장되지 않음)</span></span>
+              <span class="font-bold text-slate-700">AI가 써 준 세특 붙여 넣기 → 바이트 확인 → 저장 <span data-saved class="font-normal text-slate-400"></span></span>
               <span data-count class="font-bold"></span>
             </div>
             <textarea data-result rows="7" placeholder="AI가 써 준 글을 여기에 붙여 넣으세요."></textarea>
             <div class="flex justify-end gap-2 mt-1">
+              <button type="button" data-save class="sk-btn sk-pri"><i class="fa-solid fa-floppy-disk mr-1"></i>저장</button>
               <button type="button" data-tomemo class="sk-btn" title="채점 칸의 '세특 메모'에 넣습니다. [저장]을 눌러야 저장됩니다.">세특 메모 칸에 넣기</button>
-              <button type="button" data-copyres class="sk-btn"><i class="fa-regular fa-copy mr-1"></i>세특 복사</button>
+              <button type="button" data-copyres class="sk-btn" title="첫 줄 학번은 빼고 세특 문단만 복사합니다 (나이스 붙여 넣기용)"><i class="fa-regular fa-copy mr-1"></i>세특 복사 (학번 빼고)</button>
             </div>
           </div>
           <details class="p-3 rounded-lg border border-slate-200 bg-slate-50">
             <summary class="font-bold text-slate-700">나이스 세특 기재 기준 요약</summary>
             <ul style="list-style:disc;padding-left:1.2rem;margin-top:6px" class="space-y-1 text-slate-600 leading-relaxed">
+              <li>이 화면의 기본 분량은 <b>700바이트</b>(한글 약 210~230자)입니다. 바이트는 첫 줄 학번을 빼고 셉니다.</li>
               <li><b>입력 한도는 바이트 기준</b>: 과목별 세특은 과목당 <b>500자(1,500바이트)</b>. 한글 1자=3바이트, 영문·숫자·공백=1바이트라서 한글 위주 글은 실제로 약 450~490자까지 들어갑니다. (줄바꿈은 1~2바이트로 계산되므로 줄바꿈 없이 쓰는 것이 안전)</li>
               <li>공통과목은 1·2학기를 합쳐 500자입니다. 미적분Ⅰ처럼 학기 단위 과목은 학기마다 따로 입력합니다.</li>
               <li>교사가 수업·평가에서 <b>직접 관찰한 사실</b>을 근거로, 학생의 참여·노력·성취 수준과 특성을 구체적으로 씁니다.</li>
@@ -163,8 +167,9 @@
         el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) close(); });
         document.addEventListener('keydown', e => { if (e.key === 'Escape' && !el.classList.contains('hidden')) { e.stopPropagation(); close(); } }, true);
         el.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => {
-            if (cur && cur.onNav) cur.onNav(Number(b.dataset.nav));
+            if (cur && cur.onNav && leaveOk()) cur.onNav(Number(b.dataset.nav));
         }));
+        $('[data-save]').addEventListener('click', save);
         $('[data-len]').addEventListener('change', e => {
             lenMode = LENGTHS[e.target.value] ? e.target.value : 'neis';
             try { localStorage.setItem(LEN_KEY, lenMode); } catch (err) { }
@@ -179,33 +184,127 @@
         });
         $('[data-result]').addEventListener('input', updateCount);
         $('[data-copyres]').addEventListener('click', async () => {
-            const ok = await copyText($('[data-result]'));
+            const ok = await copyText(null, splitHakbun($('[data-result]').value).body);
             if (!ok) alert('자동 복사가 막혔습니다. 칸을 눌러 Ctrl+A, Ctrl+C로 복사하세요.');
         });
         $('[data-tomemo]').addEventListener('click', () => {
-            const txt = $('[data-result]').value.trim();
+            const sp = splitHakbun($('[data-result]').value), txt = sp.body;
             if (!txt) { alert('먼저 AI가 써 준 글을 붙여 넣으세요.'); return; }
+            if (sp.hakbun && cur && sp.hakbun !== String(cur.hakbun)) { alert(wrongHakbun(sp.hakbun)); return; }
             if (!cur || !cur.toMemo) return;
             if (cur.toMemo(txt)) alert("세특 메모 칸에 넣었습니다.\n학생 상세 화면의 채점 칸에서 [저장]을 눌러야 저장됩니다.");
         });
         return el;
     }
 
-    async function copyText(ta) {
-        const text = ta.value;
+    async function copyText(ta, given) {
+        const text = ta ? ta.value : given;
         try { await navigator.clipboard.writeText(text); return true; } catch (e) { }
-        try { ta.focus(); ta.select(); return document.execCommand('copy'); } catch (e) { return false; }
+        try {
+            if (ta) { ta.focus(); ta.select(); return document.execCommand('copy'); }
+            const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+            const ok = document.execCommand('copy'); t.remove(); return ok;
+        } catch (e) { return false; }
+    }
+
+    // ===== 학번 (첫 줄) =====
+    // '[학번 20315]' / '학번: 20315' 같은 첫 줄을 떼어 냄
+    function splitHakbun(text) {
+        const t = String(text ?? '').replace(/\r\n/g, '\n').trim();
+        const m = t.match(/^\[?\s*학번\s*[:：]?\s*(\d+)\s*\]?[ \t]*(?:\n|$)/);
+        return m ? { hakbun: m[1], body: t.slice(m[0].length).trim() } : { hakbun: null, body: t };
+    }
+    const withHakbun = (hb, body) => body ? `[학번 ${hb}]\n${body}` : '';
+    const wrongHakbun = hb => `붙여 넣은 글의 학번(${hb})이 지금 학생의 학번(${cur.hakbun})과 다릅니다.\n다른 학생의 세특일 수 있어 처리하지 않았습니다. 학생을 확인하세요.`;
+
+    // ===== 저장 (수파베이스 calc_seteuk 표, 없으면 이 브라우저) =====
+    const TABLE = 'calc_seteuk';
+    const localKey = o => `calc_seteuk_${o.examId}_${o.studentKey}`;
+    const tableMissing = e => !!e && (e.code === '42P01' || e.code === 'PGRST205' || e.code === 'PGRST204' || /calc_seteuk|does not exist|schema cache/i.test(String(e.message || '')));
+    let savedText = '', loadSeq = 0;
+
+    function setSaved(t, bad) {
+        const m = ensureModal().querySelector('[data-saved]');
+        m.className = 'font-normal ' + (bad ? 'sk-bad font-bold' : 'text-slate-400');
+        m.innerText = t || '';
+    }
+    const fmtAt = at => { try { return new Date(at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+
+    async function loadSaved(o) {
+        const seq = ++loadSeq, el = ensureModal(), ta = el.querySelector('[data-result]');
+        savedText = ''; ta.value = ''; setSaved('(불러오는 중...)'); updateCount();
+        if (!o.studentKey) { setSaved(''); return; }
+        let row = null, note = '';
+        if (o.sb) {
+            const { data, error } = await o.sb.from(TABLE).select('body, hakbun, updated_at, updated_by')
+                .eq('exam_id', o.examId).eq('student_key', o.studentKey).maybeSingle();
+            if (seq !== loadSeq) return;   // 그사이 다른 학생으로 넘어감
+            if (!error) row = data;
+            else if (tableMissing(error)) note = ' · 수파베이스에서 add_seteuk.sql을 실행하면 서버에 저장됩니다';
+            else { setSaved('저장된 세특을 불러오지 못했습니다: ' + error.message, true); return; }
+        }
+        if (!row) { try { row = JSON.parse(localStorage.getItem(localKey(o)) || 'null'); if (row) note = ' · 이 브라우저에만 저장됨' + note; } catch (e) { } }
+        if (seq !== loadSeq) return;
+        if (row && row.body) {
+            if (row.hakbun && String(row.hakbun) !== String(o.hakbun)) note += ` · ⚠ 저장할 때 학번 ${row.hakbun}`;
+            ta.value = savedText = withHakbun(o.hakbun, row.body);
+            setSaved(`(저장됨 ${fmtAt(row.updated_at)}${row.updated_by ? ' · ' + String(row.updated_by).split('@')[0] : ''}${note})`);
+        } else setSaved(`(아직 저장한 세특 없음${note})`);
+        updateCount();
+    }
+
+    async function save() {
+        if (!cur) return;
+        const el = ensureModal(), ta = el.querySelector('[data-result]'), btn = el.querySelector('[data-save]');
+        const sp = splitHakbun(ta.value);
+        if (sp.hakbun && sp.hakbun !== String(cur.hakbun)) { alert(wrongHakbun(sp.hakbun)); return; }
+        if (!sp.body && !savedText) { alert('저장할 세특이 없습니다. AI가 써 준 글을 붙여 넣으세요.'); return; }
+        if (!sp.body && !confirm('칸이 비어 있습니다. 저장한 세특을 지울까요?')) return;
+        const row = { exam_id: cur.examId, student_key: cur.studentKey, hakbun: String(cur.hakbun), body: sp.body, updated_at: new Date().toISOString(), updated_by: '' };
+        btn.disabled = true;
+        try {
+            let where = '';
+            if (cur.sb) {
+                const { data: ses } = await cur.sb.auth.getSession();
+                row.updated_by = (ses && ses.session && ses.session.user.email) || '';
+                const { error } = sp.body
+                    ? await cur.sb.from(TABLE).upsert(row, { onConflict: 'exam_id,student_key' })
+                    : await cur.sb.from(TABLE).delete().eq('exam_id', cur.examId).eq('student_key', cur.studentKey);
+                if (!error) { try { localStorage.removeItem(localKey(cur)); } catch (e) { } }
+                else if (tableMissing(error)) where = 'local';
+                else { setSaved('저장 실패: ' + error.message, true); return; }
+            } else where = 'local';
+            if (where === 'local') {
+                try { sp.body ? localStorage.setItem(localKey(cur), JSON.stringify(row)) : localStorage.removeItem(localKey(cur)); }
+                catch (e) { setSaved('저장 실패: 이 브라우저에 저장할 수 없습니다.', true); return; }
+            }
+            ta.value = savedText = withHakbun(cur.hakbun, sp.body);
+            setSaved(sp.body ? `(저장됨 ${fmtAt(row.updated_at)}${where === 'local' ? ' · 이 브라우저에만 저장됨 — 수파베이스에서 add_seteuk.sql을 실행하세요' : ''})` : '(지웠습니다)', where === 'local');
+            updateCount();
+            if (cur.onSaved) cur.onSaved(sp.body);
+        } finally { btn.disabled = false; }
+    }
+
+    // 저장하지 않은 세특이 있으면 확인
+    function leaveOk() {
+        const el = document.getElementById('seteuk-modal');
+        if (!el || el.classList.contains('hidden')) return true;
+        const now = splitHakbun(el.querySelector('[data-result]').value).body, was = splitHakbun(savedText).body;
+        if (now === was) return true;
+        return confirm('저장하지 않은 세특이 있습니다. 저장하지 않고 넘어갈까요?');
     }
 
     function updateCount() {
-        const el = ensureModal(), txt = el.querySelector('[data-result]').value.trim(), out = el.querySelector('[data-count]');
+        const el = ensureModal(), sp = splitHakbun(el.querySelector('[data-result]').value), txt = sp.body, out = el.querySelector('[data-count]');
         if (!txt) { out.innerText = ''; return; }
+        if (sp.hakbun && cur && sp.hakbun !== String(cur.hakbun)) { out.className = 'font-bold sk-bad'; out.innerText = `⚠ 학번이 다름 (글: ${sp.hakbun} / 지금 학생: ${cur.hakbun})`; return; }
         const b = neisBytes(txt), n = charCount(txt), L = LENGTHS[lenMode];
         const neisOver = b > 1500;
         let state = '';
         if (L.maxBytes) state = b > L.maxBytes ? ` · ${(b - L.maxBytes).toLocaleString()}바이트 초과` : ' · 한도 이내';
         else if (L.minChars) state = n < L.minChars ? ` · ${L.minChars - n}자 부족` : n > L.maxChars ? ` · ${n - L.maxChars}자 많음` : ' · 분량 맞음';
         const bad = (L.maxBytes && b > L.maxBytes) || (L.minChars && (n < L.minChars || n > L.maxChars));
+        state += ' (학번 줄 제외)';
         out.className = 'font-bold ' + (bad ? 'sk-bad' : 'sk-ok');
         out.innerText = `${n.toLocaleString()}자 · ${b.toLocaleString()}바이트${state}` + (neisOver && !L.maxBytes ? ' (나이스 1,500바이트 초과)' : '') +
             (/\n/.test(txt) ? ' · 줄바꿈 있음' : '');
@@ -215,21 +314,20 @@
     function open(opts) {
         cur = opts;
         const el = ensureModal();
-        el.querySelector('[data-who]').innerText = opts.who ? `— ${opts.who}` : '';
+        el.querySelector('[data-who]').innerText = (opts.hakbun ? `— 학번 ${opts.hakbun}` : '') + (opts.who ? ` · ${opts.who}` : '');
         el.querySelector('[data-len]').value = lenMode;
         el.querySelector('[data-prompt]').value = buildPrompt(opts);
         el.querySelector('[data-copy-msg]').innerText = '';
-        el.querySelector('[data-result]').value = '';
         el.querySelector('[data-tomemo]').style.display = opts.toMemo ? '' : 'none';
         el.querySelectorAll('[data-nav]').forEach(b => b.style.display = opts.onNav ? '' : 'none');
         const w = el.querySelector('[data-warn]');
         w.innerText = opts.warn || '';
         w.classList.toggle('hidden', !opts.warn);
-        updateCount();
         el.classList.remove('hidden');
+        loadSaved(opts);
     }
-    function close() { ensureModal().classList.add('hidden'); }
+    function close() { if (leaveOk()) { loadSeq++; ensureModal().classList.add('hidden'); } }
     const isOpen = () => { const el = document.getElementById('seteuk-modal'); return !!el && !el.classList.contains('hidden'); };
 
-    window.SeteukAI = { open, close, isOpen, neisBytes, buildPrompt };
+    window.SeteukAI = { open, close, isOpen, leaveOk, neisBytes, buildPrompt, splitHakbun };
 })();
