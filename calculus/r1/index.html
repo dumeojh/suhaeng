@@ -4398,6 +4398,7 @@
     // 학생 한 명의 상세 화면 + 세특 AI 창을 엶 (최신 답안을 받은 뒤)
     async function seteukOpenKey(key, navKeys) {
       if (!teacherRows[key]) return;
+      if (window.SeteukAI && SeteukAI.hold) SeteukAI.hold(studentLabel(teacherRows[key].studentInfo || {}));   // 앞 학생 칸에 붙여 넣지 않게
       openDetailModal(key);
       try { await refreshOneAnswer(key); } catch (e) { }
       if (inspectStudentKey === key) openSeteuk(navKeys);

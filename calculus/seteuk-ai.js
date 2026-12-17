@@ -77,7 +77,7 @@ window.SETEUK_SETTINGS = Object.assign({
     const LEN_KEY = 'calc_seteuk_bytes';
     const NEIS_MAX = 1500;
     const defaultBytes = () => clampBytes(window.SETEUK_SETTINGS.bytes);
-    function clampBytes(v) { const n = Math.round(Number(v)); return n >= 100 ? Math.min(n, NEIS_MAX) : 700; }
+    function clampBytes(v) { const n = Math.round(Number(v)); return !(n > 0) ? 700 : Math.max(100, Math.min(n, NEIS_MAX)); }   // 100~1500
     let targetBytes = defaultBytes();
     try { const v = localStorage.getItem(LEN_KEY); if (v) targetBytes = clampBytes(v); } catch (e) { }
     // 한글 위주 글의 대략적인 글자 수 범위 (공백 포함)
@@ -329,16 +329,24 @@ window.SETEUK_SETTINGS = Object.assign({
 
     async function loadSaved(o) {
         const seq = ++loadSeq, el = ensureModal(), ta = el.querySelector('[data-result]');
-        savedText = ''; ta.value = ''; setSaved('(불러오는 중...)'); updateCount();
+        // 불러오는 동안은 입력을 막음 (붙여 넣은 글이 불러온 글에 덮이거나 다른 학생 칸에 들어가지 않게)
+        savedText = ''; ta.value = ''; ta.readOnly = true; ta.placeholder = '저장된 세특을 불러오는 중...'; setSaved('(불러오는 중...)'); updateCount();
+        const done = () => { if (seq === loadSeq) { ta.readOnly = false; ta.placeholder = 'AI가 써 준 글을 여기에 붙여 넣으세요.'; } };
+        try { await loadSavedInner(o, seq, ta); } finally { done(); }
+    }
+    async function loadSavedInner(o, seq, ta) {
         if (!o.studentKey) { setSaved(''); return; }
         let row = null, note = '';
         if (o.sb) {
-            const { data, error } = await o.sb.from(TABLE).select('body, hakbun, updated_at, updated_by')
-                .eq('exam_id', o.examId).eq('student_key', o.studentKey).maybeSingle();
+            let data = null, error = null;
+            try {
+                ({ data, error } = await o.sb.from(TABLE).select('body, hakbun, updated_at, updated_by')
+                    .eq('exam_id', o.examId).eq('student_key', o.studentKey).maybeSingle());
+            } catch (e) { error = { message: String(e && e.message || e) }; }
             if (seq !== loadSeq) return;   // 그사이 다른 학생으로 넘어감
             if (!error) row = data;
             else if (tableMissing(error)) note = ' · 수파베이스에서 add_seteuk.sql을 실행하면 서버에 저장됩니다';
-            else { setSaved('저장된 세특을 불러오지 못했습니다: ' + error.message, true); return; }
+            else { setSaved('저장된 세특을 불러오지 못했습니다 (지금 저장하면 서버의 글을 덮어씁니다): ' + error.message, true); return; }
         }
         if (!row) { try { row = JSON.parse(localStorage.getItem(localKey(o)) || 'null'); if (row) note = ' · 이 브라우저에만 저장됨' + note; } catch (e) { } }
         if (seq !== loadSeq) return;
@@ -350,41 +358,49 @@ window.SETEUK_SETTINGS = Object.assign({
         updateCount();
     }
 
+    let saving = false;
     async function save(btnArg) {
-        if (!cur) return;
+        if (!cur || saving) return;
+        const me = cur;   // 저장하는 동안 다른 학생으로 넘어가도 이 학생에게만 저장·표시
         const el = ensureModal(), ta = el.querySelector('[data-result]'), btn = btnArg || el.querySelector('[data-save]');
+        if (ta.readOnly) { flash(btn, 'fail', '불러오는 중'); return; }
         const sp = splitHakbun(ta.value);
         if (sp.hakbun && sp.hakbun !== String(cur.hakbun)) { alert(wrongHakbun(sp.hakbun)); return; }
         if (!sp.body && !savedText) { alert('저장할 세특이 없습니다. AI가 써 준 글을 붙여 넣으세요.'); return; }
         if (!sp.body && !confirm('칸이 비어 있습니다. 저장한 세특을 지울까요?')) return;
-        const row = { exam_id: cur.examId, student_key: cur.studentKey, hakbun: String(cur.hakbun), body: sp.body, updated_at: new Date().toISOString(), updated_by: '' };
-        btn.disabled = true;
+        const row = { exam_id: me.examId, student_key: me.studentKey, hakbun: String(me.hakbun), body: sp.body, updated_at: new Date().toISOString(), updated_by: '' };
+        btn.disabled = true; saving = true;
+        el.querySelectorAll('[data-nav]').forEach(b => b.disabled = true);
         flash(btn, 'busy', '저장 중...');
         let ok = false;
         try {
             let where = '';
-            if (cur.sb) {
-                const { data: ses } = await cur.sb.auth.getSession();
+            if (me.sb) {
+                const { data: ses } = await me.sb.auth.getSession();
                 row.updated_by = (ses && ses.session && ses.session.user.email) || '';
                 const { error } = sp.body
-                    ? await cur.sb.from(TABLE).upsert(row, { onConflict: 'exam_id,student_key' })
-                    : await cur.sb.from(TABLE).delete().eq('exam_id', cur.examId).eq('student_key', cur.studentKey);
-                if (!error) { try { localStorage.removeItem(localKey(cur)); } catch (e) { } }
+                    ? await me.sb.from(TABLE).upsert(row, { onConflict: 'exam_id,student_key' })
+                    : await me.sb.from(TABLE).delete().eq('exam_id', me.examId).eq('student_key', me.studentKey);
+                if (!error) { try { localStorage.removeItem(localKey(me)); } catch (e) { } }
                 else if (tableMissing(error)) where = 'local';
                 else { setSaved('저장 실패: ' + error.message, true); return; }
             } else where = 'local';
             if (where === 'local') {
-                try { sp.body ? localStorage.setItem(localKey(cur), JSON.stringify(row)) : localStorage.removeItem(localKey(cur)); }
+                try { sp.body ? localStorage.setItem(localKey(me), JSON.stringify(row)) : localStorage.removeItem(localKey(me)); }
                 catch (e) { setSaved('저장 실패: 이 브라우저에 저장할 수 없습니다.', true); return; }
             }
-            ta.value = savedText = withHakbun(cur.hakbun, sp.body);
+            ok = true;
+            if (cur !== me) return;   // 그사이 다른 학생 창으로 바뀜 → 화면은 건드리지 않음
+            ta.value = savedText = withHakbun(me.hakbun, sp.body);
             setSaved(sp.body ? `(저장됨 ${fmtAt(row.updated_at)}${where === 'local' ? ' · 이 브라우저에만 저장됨 — 수파베이스에서 add_seteuk.sql을 실행하세요' : ''})` : '(지웠습니다)', where === 'local');
             updateCount();
-            ok = true;
-            if (cur.onSaved) cur.onSaved(sp.body);
-            if (classOpen()) refreshClass();
+            if (me.onSaved) me.onSaved(sp.body);
+        } catch (e) {
+            if (cur === me) setSaved('저장 실패: ' + (e && e.message || e), true);
         } finally {
-            btn.disabled = false;
+            btn.disabled = false; saving = false;
+            el.querySelectorAll('[data-nav]').forEach(b => b.disabled = false);
+            if (ok && classOpen()) refreshClass();
             flash(btn, ok ? 'done' : 'fail', ok ? (sp.body ? '저장됨' : '지움') : '저장 실패');
         }
     }
@@ -393,6 +409,7 @@ window.SETEUK_SETTINGS = Object.assign({
     function leaveOk() {
         const el = document.getElementById('seteuk-modal');
         if (!el || el.classList.contains('hidden')) return true;
+        if (saving) { alert('저장 중입니다. 잠시 뒤 다시 누르세요.'); return false; }
         const now = splitHakbun(el.querySelector('[data-result]').value).body, was = splitHakbun(savedText).body;
         if (now === was) return true;
         return confirm('저장하지 않은 세특이 있습니다. 저장하지 않고 넘어갈까요?');
@@ -432,6 +449,17 @@ window.SETEUK_SETTINGS = Object.assign({
         loadSaved(opts);
     }
     function close() { if (leaveOk()) { loadSeq++; ensureModal().classList.add('hidden'); } }
+    // 다음 학생 자료를 받는 동안: 지금 창을 '빈 상태'로 막아 둠 (앞 학생 칸에 붙여 넣는 실수 방지)
+    function hold(who) {
+        const el = document.getElementById('seteuk-modal');
+        if (!el || el.classList.contains('hidden')) return;
+        cur = null; loadSeq++; savedText = '';
+        const ta = el.querySelector('[data-result]');
+        ta.value = ''; ta.readOnly = true; ta.placeholder = '다음 학생 자료를 불러오는 중...';
+        el.querySelector('[data-prompt]').value = '다음 학생 자료를 불러오는 중...';
+        el.querySelector('[data-who]').innerText = who ? `— ${who} (불러오는 중)` : '(불러오는 중)';
+        setSaved(''); updateCount();
+    }
     const isOpen = () => { const el = document.getElementById('seteuk-modal'); return !!el && !el.classList.contains('hidden'); };
 
     // ===================================================================
@@ -573,7 +601,7 @@ window.SETEUK_SETTINGS = Object.assign({
     function csvClass() {
         const all = classStudents();
         if (!all.length) return false;
-        const cell = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+        const cell = v => { let t = String(v ?? ''); if (/^[=+@]/.test(t)) t = "'" + t; return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };   // =,+,@로 시작하면 엑셀 수식으로 읽히지 않게
         const lines = [['학번', '반', '번호', '이름', '세특', '바이트', '글자수', '저장 시각'].join(',')];
         all.forEach(s => { const r = rowOf(s); lines.push([s.hakbun, s.cls, s.num, s.name, r ? r.body : '', r ? r.bytes : '', r ? r.chars : '', r ? fmtAt(r.updated_at) : ''].map(cell).join(',')); });
         const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
@@ -606,5 +634,5 @@ window.SETEUK_SETTINGS = Object.assign({
     }, true);
 
     const anyOpen = () => isOpen() || classOpen();
-    window.SeteukAI = { open, close, isOpen, anyOpen, leaveOk, neisBytes, buildPrompt, splitHakbun, openClass, closeClass, refreshClass };
+    window.SeteukAI = { open, close, hold, isOpen, anyOpen, leaveOk, neisBytes, buildPrompt, splitHakbun, openClass, closeClass, refreshClass };
 })();
