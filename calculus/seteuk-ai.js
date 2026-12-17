@@ -214,10 +214,14 @@ window.SETEUK_SETTINGS = Object.assign({
               <span data-count class="font-bold"></span>
             </div>
             <textarea data-result rows="7" placeholder="AI가 써 준 글을 여기에 붙여 넣으세요."></textarea>
-            <div class="flex justify-end gap-2 mt-1">
+            <div class="flex flex-wrap items-center gap-2 mt-1">
               <button type="button" data-save class="sk-btn sk-pri"><i class="fa-solid fa-floppy-disk mr-1"></i>저장</button>
               <button type="button" data-tomemo class="sk-btn" title="채점 칸의 '세특 메모'에 넣습니다. [저장]을 눌러야 저장됩니다.">세특 메모 칸에 넣기</button>
+              <span style="flex:1"></span>
+              <button type="button" data-nav="-1" class="sk-btn" title="이전 학생 세특으로">◀ 이전 학생</button>
               <button type="button" data-copyres class="sk-btn" title="첫 줄 학번은 빼고 세특 문단만 복사합니다 (나이스 붙여 넣기용)"><i class="fa-regular fa-copy mr-1"></i>세특 복사 (학번 빼고)</button>
+              <button type="button" data-copynext class="sk-btn" title="세특을 복사하고 바로 다음 학생으로 넘어갑니다">복사 + 다음 ▶</button>
+              <button type="button" data-nav="1" class="sk-btn" title="다음 학생 세특으로">다음 학생 ▶</button>
             </div>
           </div>
           <details class="p-3 rounded-lg border border-slate-200 bg-slate-50">
@@ -270,6 +274,13 @@ window.SETEUK_SETTINGS = Object.assign({
             const ok = await copyText(null, splitHakbun($('[data-result]').value).body);
             flash(btn, ok ? 'done' : 'fail', ok ? '복사됨' : '복사 실패');
             if (!ok) alert('자동 복사가 막혔습니다. 칸을 눌러 Ctrl+A, Ctrl+C로 복사하세요.');
+        });
+        $('[data-copynext]').addEventListener('click', async e => {
+            const btn = e.currentTarget, body = splitHakbun($('[data-result]').value).body;
+            if (!body) { flash(btn, 'fail', '복사할 글이 없음'); return; }
+            if (!(await copyText(null, body))) { flash(btn, 'fail', '복사 실패'); return; }
+            flash(btn, 'done', '복사됨');
+            if (cur && cur.onNav && leaveOk()) cur.onNav(1);
         });
         $('[data-tomemo]').addEventListener('click', () => {
             const sp = splitHakbun($('[data-result]').value), txt = sp.body;
@@ -441,7 +452,7 @@ window.SETEUK_SETTINGS = Object.assign({
         el.querySelector('[data-prompt]').value = buildPrompt(opts);
         el.querySelector('[data-copy-msg]').innerText = '';
         el.querySelector('[data-tomemo]').style.display = opts.toMemo ? '' : 'none';
-        el.querySelectorAll('[data-nav]').forEach(b => b.style.display = opts.onNav ? '' : 'none');
+        el.querySelectorAll('[data-nav], [data-copynext]').forEach(b => b.style.display = opts.onNav ? '' : 'none');
         const w = el.querySelector('[data-warn]');
         w.innerText = opts.warn || '';
         w.classList.toggle('hidden', !opts.warn);
