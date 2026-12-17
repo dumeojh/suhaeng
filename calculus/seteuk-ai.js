@@ -505,6 +505,8 @@ window.SETEUK_SETTINGS = Object.assign({
             <select data-c-filter class="p-1.5 border rounded text-xs bg-white font-semibold">
               <option value="all">모든 학생</option><option value="todo">미작성만</option><option value="done">작성함만</option><option value="over">분량 초과만</option></select>
             <button type="button" data-c-copy class="sk-btn" title="이 반에서 저장한 세특을 학번 순서대로 한꺼번에 복사"><i class="fa-regular fa-copy mr-1"></i>이 반 세특 전체 복사</button>
+            <button type="button" data-c-txt="one" class="sk-btn" title="이 반 학생을 학번 순서로 '학번 이름' 줄과 세특을 담은 텍스트 파일(.txt)로 내려받기"><i class="fa-regular fa-file-lines mr-1"></i>이 반 텍스트(.txt)</button>
+            <button type="button" data-c-txt="all" class="sk-btn" title="보이는 모든 반을 학번 순서로 한 텍스트 파일에"><i class="fa-regular fa-file-lines mr-1"></i>모든 반 텍스트(.txt)</button>
             <button type="button" data-c-csv class="sk-btn sk-pri"><i class="fa-solid fa-file-excel mr-1"></i>이 반 CSV 내려받기</button>
           </div>
           <p data-c-msg class="font-bold"></p>
@@ -528,6 +530,8 @@ window.SETEUK_SETTINGS = Object.assign({
             if (op && cctx.onOpen) { flash(op, 'busy', '여는 중...'); setTimeout(() => flash(op, null), 1200); return cctx.onOpen(op.dataset.cOpen, classStudents().map(s => s.key)); }
             const cp = e.target.closest('[data-c-copy]');
             if (cp) return copyClass(cp);
+            const tx = e.target.closest('[data-c-txt]');
+            if (tx) { const n = txtDownload(tx.dataset.cTxt === 'all'); return n ? flash(tx, 'done', `${n}명 내려받음`) : flash(tx, 'fail', '학생 없음'); }
             const cv = e.target.closest('[data-c-csv]');
             if (cv) return csvClass() ? flash(cv, 'done', '내려받음') : flash(cv, 'fail', '학생 없음');
         });
@@ -622,6 +626,23 @@ window.SETEUK_SETTINGS = Object.assign({
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
         return true;
+    }
+
+    // 학번 순서 텍스트 파일 (학생마다 '학번 이름' 줄 → 세특 → 빈 줄). 미작성 학생은 (미작성)
+    function txtDownload(allClasses) {
+        const list = (cctx.students || []).filter(s => allClasses ? (cctx.classes || []).includes(Number(s.cls)) : Number(s.cls) === cClass)
+            .slice().sort((a, b) => String(a.hakbun).localeCompare(String(b.hakbun), undefined, { numeric: true }));
+        if (!list.length) return 0;
+        const done = list.filter(s => rowOf(s)).length;
+        const head = `[${cctx.subject || ''} ${cctx.examId}회차 세특] ${allClasses ? '모든 반' : cClass + '반'} · 작성 ${done}/${list.length}명 · ${new Date().toLocaleString('ko-KR')}`;
+        const text = [head, ''].concat(list.map(s => { const r = rowOf(s); return `${s.hakbun} ${s.name}\n${r ? r.body : '(미작성)'}\n`; })).join('\n');
+        const blob = new Blob(['\ufeff' + text.replace(/\n/g, '\r\n')], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `세특_${cctx.subject || ''}_${cctx.examId}회차_${allClasses ? '모든반' : cClass + '반'}_${new Date().toLocaleDateString('sv-SE')}.txt`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        return list.length;
     }
 
     function openClass(opts) {
