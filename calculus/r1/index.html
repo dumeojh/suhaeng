@@ -28,6 +28,7 @@
   <script src="../exam-admin.js"></script>
   <script src="../leave-status.js"></script>
   <script src="../trash-admin.js"></script>
+  <script src="../seteuk-ai.js"></script>
   <script>
     // 주소 뒤에 ?teacher 를 붙이면 교사용 페이지 (예: …/calculus/r1/?teacher)
     window.TEACHER_PAGE = new URLSearchParams(location.search).has('teacher');
@@ -808,6 +809,11 @@
             class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg border"
             title="학생이 다른 기기에서 이어서 응시할 수 있게 함">
             <i class="fa-solid fa-laptop mr-1"></i>기기 초기화
+          </button>
+          <button onclick="openSeteuk()"
+            class="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold rounded-lg"
+            title="이 학생의 답안으로 AI에게 세특 작성을 부탁할 요청문을 만들어 복사합니다 (이름·학번은 넣지 않음)">
+            <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>세특 AI
           </button>
           <button onclick="printStudentReport()"
             class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg flex items-center space-x-1">
@@ -4305,6 +4311,7 @@
     }
     document.addEventListener('keydown', e => {
       if (document.getElementById('detail-modal').classList.contains('hidden')) return;
+      if (window.SeteukAI && SeteukAI.isOpen()) return;   // 세특 AI 창이 위에 떠 있을 때는 학생 이동·창 닫기 안 함
       // 채점 칸(점수 상자·피드백·메모)에서 누른 화살표·Esc는 글 편집용이므로 학생 이동·창 닫기로 쓰지 않음
       const tg = e.target;
       if (tg && ['TEXTAREA', 'SELECT', 'INPUT'].includes(tg.tagName)) return;
@@ -4318,6 +4325,86 @@
       gradeDirty = false;
       document.getElementById('detail-modal').classList.add('hidden');
       if (modalChart) { modalChart.destroy(); modalChart = null; }
+    }
+
+    // ================= 세특 AI 요청문 (seteuk-ai.js) =================
+    // 학생 답안·채점·세특 메모를 AI 요청문으로 만듦. 이름·학번은 넣지 않음.
+    // 다른 회차 페이지에 붙일 때는 SETEUK_ACTIVITY와 seteukFacts()만 그 회차 문항에 맞게 바꾸면 됩니다.
+    const SETEUK_ACTIVITY = [
+      '- 주제: 실세계 데이터 기반 다항함수 모델링 (미적분Ⅰ 수행평가, 45분 내외 개별 작성)',
+      '- 1단계: 스스로 탐구 주제를 정하고 실제 데이터(7개 이상)를 수집해 독립변수·종속변수의 의미와 단위를 정하고 표로 정리함.',
+      '- 2단계: 3차·4차 다항함수 추세선을 그려 결정계수로 비교해 하나를 고르고, 도함수 f′(x)의 부호표(증감표)를 완성함. 이를 근거로 극대·극소의 존재와 위치를 판단하고 그 근거를 서술하며, 정의역에서 최댓값·최솟값을 갖는 x를 구함.',
+      '- 3단계: 증가·감소가 바뀌는 구간별 변화 양상을 실제 현상과 연결해 해석하고, 현재 시점의 순간변화율 f′(x)를 구해 그 의미를 해석하고 앞으로의 변화를 예측함.'
+    ].join('\n');
+
+    function seteukFacts(key) {
+      const item = teacherRows[key], a = item.answers || {}, t = item.trend, g = grades[key] || {};
+      const v = s => String(s ?? '').trim() || '(작성하지 않음)';
+      const pts = item.points || [];
+      const L = [];
+      const st = examState(item);
+      L.push(`- 응시 상태: ${st === 'submitted' ? '최종 제출함' : st === 'timeover' ? '제출하지 않은 채 시간 종료' : '작성 중(미제출)'}`);
+      L.push('', '(1단계) 주제·자료');
+      L.push(`- 탐구 주제: ${v(a['s1-topic'])}`);
+      L.push(`- 데이터 출처: ${v(a['s1-source'])}  ※ 세특에는 기관명을 쓰지 말고 일반화할 것`);
+      L.push(`- 독립변수 x: ${v(a['s1-var-x'])} / 종속변수 y: ${v(a['s1-var-y'])}`);
+      L.push(`- 수집한 데이터: ${pts.length}개` + (pts.length ? ` (x ${numStr(pts[0].x)} ~ ${numStr(pts[pts.length - 1].x)})` : ''));
+      L.push('', '(2단계) 추세선과 증감 해석');
+      if (t) {
+        const c3 = t.compare?.[3], c4 = t.compare?.[4];
+        L.push(`- 선택한 추세선: ${t.degree}차 다항함수 ${formatPolynomial(t.coeffs)}`);
+        L.push(`- 결정계수 비교: 3차 ${c3 != null ? c3.toFixed(3) : '-'}, 4차 ${c4 != null ? c4.toFixed(3) : '-'} → ${t.degree}차를 선택`);
+      } else L.push('- 추세선을 작도하지 않음');
+      const ag = item.answerKey ? autoGrade(item) : null;
+      if (ag) {
+        const ox = ok => ok ? '정확함' : '오류 있음';
+        L.push(`- 2-1 도함수 부호표(증감표): ${ox(ag.sign.ok)}`);
+        L.push(`- 2-2 극대·극소 판단: ${ox(ag.ext.ok)} (학생 답: ${existTxt(a['s2-ext-exist'])}, 극대 ${fmtXs(a['s2-maxx-list'])}, 극소 ${fmtXs(a['s2-minx-list'])})`);
+        L.push(`- 2-3 최댓값을 갖는 x: ${ox(ag.max.ok)} / 최솟값을 갖는 x: ${ox(ag.min.ok)}`);
+      }
+      L.push(`- 극대·극소 판단 근거(학생 서술): ${v(a['s2-ext-reason'])}`);
+      L.push('', '(3단계) 변화율 해석과 예측');
+      L.push(`- 3-1 구간별 변화 양상과 실제 현상(학생 서술): ${v(a['s3-interval'])}`);
+      L.push(`- 3-2 현재 시점: ${v(a['s3-curr-x'])} / 현재 순간변화율: ${v(a['s3-curr-dfx'])}`);
+      L.push(`- 3-2 순간변화율 해석과 전망(학생 서술): ${v(a['s3-essay'])}`);
+      // 선생님이 직접 쓴 내용 (화면에서 고치고 아직 저장하지 않은 것도 반영)
+      const p = document.getElementById('grade-panel');
+      const live = f => { const el = p && p.querySelector(`[data-gf="${f}"]`); return el ? el.value : (g[f] || ''); };
+      const memo = live('memo').trim(), fb = live('feedback').trim();
+      const sc = GRADE_AREAS.map(ar => { const s = scoreOf(key, ar.id); return s === null ? null : `${ar.label} ${s}/${ar.max}`; }).filter(Boolean);
+      L.push('', '(교사 평가) — 가장 중요한 근거. 점수 숫자는 문장에 쓰지 말고 수준 판단에만 참고');
+      L.push(`- 영역별 점수: ${sc.length ? sc.join(', ') : '아직 채점하지 않음'} (만점 ${GRADE_TOTAL}점)`);
+      L.push(`- 교사 관찰·세특 메모: ${memo || '(없음)'}`);
+      L.push(`- 학생에게 준 피드백: ${fb || '(없음)'}`);
+      return L.join('\n');
+    }
+
+    function openSeteuk() {
+      if (!window.SeteukAI) { alert('seteuk-ai.js 파일을 찾지 못했습니다. calculus 폴더에 올렸는지 확인하세요.'); return; }
+      const key = inspectStudentKey, item = teacherRows[key];
+      if (!item) return;
+      const warns = [];
+      if (!answerReady(key)) warns.push('이 학생의 최신 답안을 아직 다 받지 못했습니다. 잠시 뒤 다시 누르세요.');
+      if (examState(item) === 'writing') warns.push('아직 작성 중인 학생입니다. 제출(또는 시간 종료) 뒤에 만드는 것이 좋습니다.');
+      const memoEl = document.querySelector('#grade-panel [data-gf="memo"]');
+      if (!(memoEl ? memoEl.value : (grades[key] || {}).memo || '').trim())
+        warns.push('세특 메모가 비어 있습니다. 선생님이 수업 중 관찰한 내용을 메모에 적어 두면 AI가 더 구체적으로 씁니다.');
+      SeteukAI.open({
+        who: studentLabel(item.studentInfo || {}),
+        subject: '미적분Ⅰ',
+        activity: SETEUK_ACTIVITY,
+        facts: seteukFacts(key),
+        warn: warns.join(' '),
+        onNav: step => { const before = inspectStudentKey; moveDetail(step); if (inspectStudentKey !== before) openSeteuk(); },
+        toMemo: txt => {
+          const el = document.querySelector('#grade-panel [data-gf="memo"]');
+          if (!el || el.disabled) { alert('이 학생은 세특 메모를 고칠 수 없습니다. (확정됐거나 담당 반이 아님)'); return false; }
+          if (el.value.trim() && !confirm('세특 메모 칸에 이미 내용이 있습니다.\n[확인] 기존 메모 아래에 덧붙임 / [취소] 넣지 않음')) return false;
+          el.value = el.value.trim() ? el.value.trim() + '\n\n[AI 세특 초안]\n' + txt : txt;
+          gradeDirty = true;
+          return true;
+        }
+      });
     }
 
     // ================= A4 출력 =================
