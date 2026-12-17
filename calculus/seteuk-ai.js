@@ -23,6 +23,7 @@
 /* ★★★ 기본 설정 — 자주 바꾸는 값은 여기서 고치세요 ★★★ */
 window.SETEUK_SETTINGS = Object.assign({
     bytes: 700,        // 세특 분량 기본값 (바이트). 나이스 과목별 세특 최대 한도는 1500
+    presets: [300, 400, 500, 600, 700, 800, 900, 1000, 1500],   // 분량 칸 옆 빠른 선택 버튼
     fillRate: 0.9      // 이 비율 이상은 채우도록 요청 (0.9 → 700바이트면 630바이트 이상)
 }, window.SETEUK_SETTINGS || {});
 
@@ -187,7 +188,9 @@ window.SETEUK_SETTINGS = Object.assign({
           </div>
           <div class="flex flex-wrap items-center gap-2"><span class="font-bold text-slate-700">분량</span>
             <input data-len type="number" min="100" max="1500" step="10" class="p-1.5 border rounded text-xs bg-white font-bold" style="width:6rem;text-align:right"> 바이트 이내
-            <span data-len-hint class="text-slate-500"></span>
+            <span data-len-hint class="text-slate-500"></span></div>
+          <div class="flex flex-wrap items-center gap-1.5"><span class="text-slate-500">빠른 선택</span>
+            ${(window.SETEUK_SETTINGS.presets || []).map(v => `<button type="button" data-len-pick="${Number(v)}" class="sk-btn" style="padding:4px 8px">${Number(v).toLocaleString()}</button>`).join('')}
             <button type="button" data-len-reset class="sk-btn">기본값</button>
             <span class="text-slate-400">(나이스 최대 1,500바이트 · 바꾼 값은 이 브라우저에 기억)</span></div>
           <p data-warn class="hidden p-2 rounded border border-red-200 bg-red-50 text-red-700 font-semibold"></p>
@@ -242,6 +245,10 @@ window.SETEUK_SETTINGS = Object.assign({
         };
         $('[data-len]').addEventListener('change', e => setBytes(e.target.value, true));
         $('[data-len-reset]').addEventListener('click', () => setBytes(defaultBytes(), false));
+        el.querySelectorAll('[data-len-pick]').forEach(b => b.addEventListener('click', () => {
+            const v = Number(b.dataset.lenPick);
+            setBytes(v, v !== defaultBytes());
+        }));
         $('[data-copy]').addEventListener('click', async () => {
             const ok = await copyText($('[data-prompt]'));
             const m = $('[data-copy-msg]');
@@ -374,6 +381,7 @@ window.SETEUK_SETTINGS = Object.assign({
     function showBytes() {
         const el = ensureModal(), [lo, hi] = charRange(targetBytes);
         el.querySelector('[data-len]').value = targetBytes;
+        el.querySelectorAll('[data-len-pick]').forEach(b => b.classList.toggle('sk-pri', Number(b.dataset.lenPick) === targetBytes));
         el.querySelector('[data-len-hint]').innerText = `(한글 약 ${lo}~${hi}자)` + (targetBytes !== defaultBytes() ? ` · 기본값 ${defaultBytes().toLocaleString()}` : '');
     }
 
