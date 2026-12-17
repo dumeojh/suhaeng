@@ -33,7 +33,13 @@ window.SETEUK_SETTINGS = Object.assign({
         const st = document.createElement('style');
         st.id = 'calc-extra-css-seteuk-ai';
         st.textContent = `#seteuk-modal{position:fixed;inset:0;z-index:95;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:12px}
-#seteuk-modal.hidden{display:none}
+#seteuk-modal.hidden,#seteuk-class-modal.hidden{display:none !important}
+#seteuk-modal .sk-btn,#seteuk-class-modal .sk-btn{transition:transform .08s,background-color .15s,box-shadow .15s}
+#seteuk-modal .sk-btn:active,#seteuk-class-modal .sk-btn:active{transform:scale(.93);box-shadow:inset 0 2px 5px rgba(0,0,0,.25)}
+#seteuk-modal .sk-btn:disabled,#seteuk-class-modal .sk-btn:disabled{opacity:.6;cursor:wait}
+#seteuk-modal .sk-btn.sk-done,#seteuk-class-modal .sk-btn.sk-done{background:#059669 !important;border-color:#059669 !important;color:#fff !important}
+#seteuk-modal .sk-btn.sk-fail,#seteuk-class-modal .sk-btn.sk-fail{background:#dc2626 !important;border-color:#dc2626 !important;color:#fff !important}
+#seteuk-modal .sk-btn.sk-busy,#seteuk-class-modal .sk-btn.sk-busy{background:#f59e0b !important;border-color:#f59e0b !important;color:#fff !important}
 #seteuk-modal .sk-box{background:#fff;border-radius:16px;box-shadow:0 25px 50px -12px rgba(0,0,0,.35);width:100%;max-width:56rem;max-height:94vh;display:flex;flex-direction:column}
 #seteuk-modal textarea{width:100%;box-sizing:border-box;font-size:12px;line-height:1.6;border:1px solid #cbd5e1;border-radius:8px;padding:8px;resize:vertical}
 #seteuk-modal .sk-btn{padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;border:1px solid #cbd5e1;background:#fff;color:#334155;cursor:pointer}
@@ -234,7 +240,7 @@ window.SETEUK_SETTINGS = Object.assign({
         el.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => {
             if (cur && cur.onNav && leaveOk()) cur.onNav(Number(b.dataset.nav));
         }));
-        $('[data-save]').addEventListener('click', save);
+        $('[data-save]').addEventListener('click', e => save(e.currentTarget));
         const setBytes = (v, remember) => {
             targetBytes = clampBytes(v);
             try { remember ? localStorage.setItem(LEN_KEY, String(targetBytes)) : localStorage.removeItem(LEN_KEY); } catch (err) { }
@@ -249,15 +255,20 @@ window.SETEUK_SETTINGS = Object.assign({
             const v = Number(b.dataset.lenPick);
             setBytes(v, v !== defaultBytes());
         }));
-        $('[data-copy]').addEventListener('click', async () => {
+        $('[data-copy]').addEventListener('click', async e => {
+            const btn = e.currentTarget;
             const ok = await copyText($('[data-prompt]'));
+            flash(btn, ok ? 'done' : 'fail', ok ? '복사됨' : '복사 실패');
             const m = $('[data-copy-msg]');
             m.className = 'mt-1 font-bold ' + (ok ? 'sk-ok' : 'sk-bad');
             m.innerText = ok ? '복사했습니다. AI 채팅 창에 붙여 넣으세요 (Ctrl+V).' : '자동 복사가 막혔습니다. 요청문 칸을 눌러 Ctrl+A, Ctrl+C로 복사하세요.';
         });
         $('[data-result]').addEventListener('input', updateCount);
-        $('[data-copyres]').addEventListener('click', async () => {
+        $('[data-copyres]').addEventListener('click', async e => {
+            const btn = e.currentTarget;
+            if (!splitHakbun($('[data-result]').value).body) { flash(btn, 'fail', '복사할 글이 없음'); return; }
             const ok = await copyText(null, splitHakbun($('[data-result]').value).body);
+            flash(btn, ok ? 'done' : 'fail', ok ? '복사됨' : '복사 실패');
             if (!ok) alert('자동 복사가 막혔습니다. 칸을 눌러 Ctrl+A, Ctrl+C로 복사하세요.');
         });
         $('[data-tomemo]').addEventListener('click', () => {
@@ -265,9 +276,22 @@ window.SETEUK_SETTINGS = Object.assign({
             if (!txt) { alert('먼저 AI가 써 준 글을 붙여 넣으세요.'); return; }
             if (sp.hakbun && cur && sp.hakbun !== String(cur.hakbun)) { alert(wrongHakbun(sp.hakbun)); return; }
             if (!cur || !cur.toMemo) return;
-            if (cur.toMemo(txt)) alert("세특 메모 칸에 넣었습니다.\n학생 상세 화면의 채점 칸에서 [저장]을 눌러야 저장됩니다.");
+            if (cur.toMemo(txt)) flash($('[data-tomemo]'), 'done', '메모 칸에 넣음'), alert("세특 메모 칸에 넣었습니다.\n학생 상세 화면의 채점 칸에서 [저장]을 눌러야 저장됩니다.");
         });
         return el;
+    }
+
+    // 버튼에 결과를 잠깐 크게 보여 줌 (눌렀는지 잘 보이게)
+    //  state: 'busy'(처리 중, 계속 유지) / 'done'(✓, 1.5초) / 'fail'(✕, 2초) / null(원래대로)
+    function flash(btn, state, text) {
+        if (!btn) return;
+        if (btn.dataset.skOrig === undefined) btn.dataset.skOrig = btn.innerHTML;
+        clearTimeout(btn._skT);
+        btn.classList.remove('sk-done', 'sk-fail', 'sk-busy');
+        if (!state) { btn.innerHTML = btn.dataset.skOrig; delete btn.dataset.skOrig; return; }
+        btn.classList.add('sk-' + state);
+        btn.innerHTML = (state === 'done' ? '✓ ' : state === 'fail' ? '✕ ' : '⏳ ') + esc(text);
+        if (state !== 'busy') btn._skT = setTimeout(() => flash(btn, null), state === 'done' ? 1500 : 2000);
     }
 
     async function copyText(ta, given) {
@@ -326,15 +350,17 @@ window.SETEUK_SETTINGS = Object.assign({
         updateCount();
     }
 
-    async function save() {
+    async function save(btnArg) {
         if (!cur) return;
-        const el = ensureModal(), ta = el.querySelector('[data-result]'), btn = el.querySelector('[data-save]');
+        const el = ensureModal(), ta = el.querySelector('[data-result]'), btn = btnArg || el.querySelector('[data-save]');
         const sp = splitHakbun(ta.value);
         if (sp.hakbun && sp.hakbun !== String(cur.hakbun)) { alert(wrongHakbun(sp.hakbun)); return; }
         if (!sp.body && !savedText) { alert('저장할 세특이 없습니다. AI가 써 준 글을 붙여 넣으세요.'); return; }
         if (!sp.body && !confirm('칸이 비어 있습니다. 저장한 세특을 지울까요?')) return;
         const row = { exam_id: cur.examId, student_key: cur.studentKey, hakbun: String(cur.hakbun), body: sp.body, updated_at: new Date().toISOString(), updated_by: '' };
         btn.disabled = true;
+        flash(btn, 'busy', '저장 중...');
+        let ok = false;
         try {
             let where = '';
             if (cur.sb) {
@@ -354,9 +380,13 @@ window.SETEUK_SETTINGS = Object.assign({
             ta.value = savedText = withHakbun(cur.hakbun, sp.body);
             setSaved(sp.body ? `(저장됨 ${fmtAt(row.updated_at)}${where === 'local' ? ' · 이 브라우저에만 저장됨 — 수파베이스에서 add_seteuk.sql을 실행하세요' : ''})` : '(지웠습니다)', where === 'local');
             updateCount();
+            ok = true;
             if (cur.onSaved) cur.onSaved(sp.body);
             if (classOpen()) refreshClass();
-        } finally { btn.disabled = false; }
+        } finally {
+            btn.disabled = false;
+            flash(btn, ok ? 'done' : 'fail', ok ? (sp.body ? '저장됨' : '지움') : '저장 실패');
+        }
     }
 
     // 저장하지 않은 세특이 있으면 확인
@@ -451,13 +481,16 @@ window.SETEUK_SETTINGS = Object.assign({
         document.body.appendChild(el);
         el.addEventListener('click', e => {
             if (e.target === el || e.target.closest('[data-c-close]')) return closeClass();
-            if (e.target.closest('[data-c-reload]')) return refreshClass();
+            const rl = e.target.closest('[data-c-reload]');
+            if (rl) { flash(rl, 'busy', '불러오는 중...'); return refreshClass().then(() => flash(rl, 'done', '새로고침됨')); }
             const tab = e.target.closest('[data-c-cls]');
             if (tab) { cClass = Number(tab.dataset.cCls); return renderClass(); }
             const op = e.target.closest('[data-c-open]');
-            if (op && cctx.onOpen) return cctx.onOpen(op.dataset.cOpen, classStudents().map(s => s.key));
-            if (e.target.closest('[data-c-copy]')) return copyClass();
-            if (e.target.closest('[data-c-csv]')) return csvClass();
+            if (op && cctx.onOpen) { flash(op, 'busy', '여는 중...'); setTimeout(() => flash(op, null), 1200); return cctx.onOpen(op.dataset.cOpen, classStudents().map(s => s.key)); }
+            const cp = e.target.closest('[data-c-copy]');
+            if (cp) return copyClass(cp);
+            const cv = e.target.closest('[data-c-csv]');
+            if (cv) return csvClass() ? flash(cv, 'done', '내려받음') : flash(cv, 'fail', '학생 없음');
         });
         el.querySelector('[data-c-filter]').addEventListener('change', e => { cFilter = e.target.value; renderClass(); });
         return el;
@@ -526,11 +559,12 @@ window.SETEUK_SETTINGS = Object.assign({
             : `<tr><td colspan="7" style="padding:16px;text-align:center" class="text-slate-400">${cClass ? '해당하는 학생이 없습니다.' : ''}</td></tr>`;
     }
 
-    async function copyClass() {
+    async function copyClass(btn) {
         const list = classStudents().map(s => ({ s, r: rowOf(s) })).filter(x => x.r);
-        if (!list.length) { alert('이 반에 저장한 세특이 없습니다.'); return; }
+        if (!list.length) { flash(btn, 'fail', '저장한 세특 없음'); return; }
         const text = list.map(({ s, r }) => `${s.hakbun} ${s.name}\n${r.body}`).join('\n\n');
         const ok = await copyText(null, text);
+        flash(btn, ok ? 'done' : 'fail', ok ? `${list.length}명 복사됨` : '복사 실패');
         const m = ensureClassModal().querySelector('[data-c-msg]');
         m.className = 'font-bold ' + (ok ? 'sk-ok' : 'sk-bad');
         m.innerText = ok ? `${cClass}반 ${list.length}명의 세특을 학번 순서대로 복사했습니다. (학생마다 '학번 이름' 줄 다음에 세특)` : '자동 복사가 막혔습니다. [CSV 내려받기]를 이용하세요.';
@@ -538,7 +572,7 @@ window.SETEUK_SETTINGS = Object.assign({
 
     function csvClass() {
         const all = classStudents();
-        if (!all.length) { alert('이 반에 학생이 없습니다.'); return; }
+        if (!all.length) return false;
         const cell = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
         const lines = [['학번', '반', '번호', '이름', '세특', '바이트', '글자수', '저장 시각'].join(',')];
         all.forEach(s => { const r = rowOf(s); lines.push([s.hakbun, s.cls, s.num, s.name, r ? r.body : '', r ? r.bytes : '', r ? r.chars : '', r ? fmtAt(r.updated_at) : ''].map(cell).join(',')); });
@@ -548,6 +582,7 @@ window.SETEUK_SETTINGS = Object.assign({
         a.download = `세특_${cctx.subject || ''}_${cctx.examId}회차_${cClass}반_${new Date().toLocaleDateString('sv-SE')}.csv`;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        return true;
     }
 
     function openClass(opts) {
