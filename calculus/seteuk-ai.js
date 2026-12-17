@@ -13,8 +13,8 @@
  *          hakbun: '20315',                       // 요청문 맨 앞 · AI 답 첫 줄
  *          sb, examId, studentKey,                // 저장용
  *          subject: '미적분Ⅰ',
- *          activity: '활동 설명 (여러 줄)',
- *          facts: '이 학생의 수행 결과 (여러 줄)',
+ *          exam: 1, data: { ... },               // 회차 번호와 학생 자료 → 아래 TEMPLATES[회차]가 글로 만듦
+ *          (또는 activity: '활동 설명', facts: '수행 결과' 를 글로 직접 넘겨도 됨)
  *          warn: '주의할 점 (선택)',
  *          onNav: step => { ... }               // 이전(-1)/다음(1) 학생 (선택)
  *        })
@@ -68,9 +68,58 @@
     let lenMode = 'b700';
     try { const v = localStorage.getItem(LEN_KEY); if (LENGTHS[v]) lenMode = v; } catch (e) { }
 
+    // ===== 회차별 요청문 문구 =====
+    // ★ 요청문의 활동 설명·항목 이름을 고칠 때는 여기만 고치면 됩니다. (index.html은 학생 자료만 넘겨 줌)
+    // 새 회차를 붙일 때는 TEMPLATES[회차 번호]를 하나 더 만드세요.
+    const TEMPLATES = {
+        1: {
+            activity: [
+                '- 주제: 실세계 데이터 기반 다항함수 모델링',
+                '- 1단계: 스스로 탐구 주제를 정하고 실제 데이터(7개 이상)를 수집해 독립변수·종속변수의 의미와 단위를 정하고 표로 정리함.',
+                '- 2단계: 3차·4차 다항함수 추세선을 그려 결정계수로 비교해 하나를 고르고, 도함수 f′(x)의 부호표(증감표)를 완성함. 이를 근거로 극대·극소의 존재와 위치를 판단하고 그 근거를 서술하며, 정의역에서 최댓값·최솟값을 갖는 x를 구함.',
+                '- 3단계: 증가·감소가 바뀌는 구간별 변화 양상을 실제 현상과 연결해 해석하고, 현재 시점의 순간변화율 f′(x)를 구해 그 의미를 해석하고 앞으로의 변화를 예측함.'
+            ].join('\n'),
+            facts(d) {
+                const v = s => String(s ?? '').trim() || '(작성하지 않음)';
+                const ox = ok => ok ? '정확함' : '오류 있음';
+                const r = x => x == null ? '-' : Number(x).toFixed(3);
+                const L = [];
+                L.push('(1단계) 주제·자료');
+                L.push(`- 탐구 주제: ${v(d.topic)}`);
+                L.push(`- 데이터 출처: ${v(d.source)}  ※ 세특에는 기관명을 쓰지 말고 일반화할 것`);
+                L.push(`- 독립변수 x: ${v(d.varX)} / 종속변수 y: ${v(d.varY)}`);
+                L.push(`- 수집한 데이터: ${d.nPoints}개` + (d.nPoints ? ` (x ${d.xFrom} ~ ${d.xTo})` : ''));
+                L.push('', '(2단계) 추세선과 증감 해석');
+                if (d.trend) {
+                    L.push(`- 선택한 추세선: ${d.trend.degree}차 다항함수 ${d.trend.formula}`);
+                    L.push(`- 결정계수 비교: 3차 ${r(d.trend.r2_3)}, 4차 ${r(d.trend.r2_4)} → ${d.trend.degree}차를 선택`);
+                } else L.push('- 추세선을 작도하지 않음');
+                if (d.auto) {
+                    L.push(`- 2-1 도함수 부호표(증감표): ${ox(d.auto.sign)}`);
+                    L.push(`- 2-2 극대·극소 판단: ${ox(d.auto.ext)} (학생 답: ${d.extExist}, 극대 ${d.maxXs}, 극소 ${d.minXs})`);
+                    L.push(`- 2-3 최댓값을 갖는 x: ${ox(d.auto.max)} / 최솟값을 갖는 x: ${ox(d.auto.min)}`);
+                }
+                L.push(`- 극대·극소 판단 근거(학생 서술): ${v(d.extReason)}`);
+                L.push('', '(3단계) 변화율 해석과 예측');
+                L.push(`- 3-1 구간별 변화 양상과 실제 현상(학생 서술): ${v(d.interval)}`);
+                L.push(`- 3-2 현재 시점: ${v(d.currX)} / 현재 순간변화율: ${v(d.currDfx)}`);
+                L.push(`- 3-2 순간변화율 해석과 전망(학생 서술): ${v(d.essay)}`);
+                const sc = (d.scores || []).filter(x => x.score != null).map(x => `${x.label} ${x.score}/${x.max}`);
+                L.push('', '(교사 평가) — 가장 중요한 근거. 점수 숫자는 문장에 쓰지 말고 수준 판단에만 참고');
+                L.push(`- 영역별 점수: ${sc.length ? sc.join(', ') : '아직 채점하지 않음'} (만점 ${d.total}점)`);
+                if (d.memo) L.push(`- 교사 관찰·세특 메모: ${d.memo}`);      // 비어 있으면 줄을 넣지 않음
+                if (d.feedback) L.push(`- 학생에게 준 피드백: ${d.feedback}`);
+                return L.join('\n');
+            }
+        }
+    };
+
     // ===== 요청문 =====
     function buildPrompt(o) {
         const L = LENGTHS[lenMode];
+        const T = TEMPLATES[o.exam] || {};
+        const activity = o.activity || T.activity || '(활동 설명 없음 — seteuk-ai.js의 TEMPLATES에 이 회차를 추가하세요)';
+        const facts = o.facts || (T.facts && o.data ? T.facts(o.data) : '(학생 자료 없음)');
         return [
             `[학번 ${o.hakbun || '?'}]`,
             '',
@@ -92,10 +141,10 @@
             '9. 학생이 작성한 내용에 모순이 있으면 올바르게 수정하여 작성함.',
             '',
             '[수행평가 개요]',
-            o.activity,
+            activity,
             '',
             '[수행평가 결과]',
-            o.facts,
+            facts,
             '',
             '[출력]',
             `첫 줄에 [학번 ${o.hakbun || '?'}]를 그대로 쓰고, 다음 줄부터 세특 문단만 출력하세요. 그 밖의 제목, 설명, 글자 수 표시는 붙이지 마세요.`
